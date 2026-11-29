@@ -10,9 +10,11 @@ on:
       - 'src/hooks/useProjectLibraryBinding.ts'
       - 'src/model/project*'
       - 'src/model/sessionBackup.ts'
+      - 'src/model/sessionOrder.ts'
       - 'src/model/autosave.ts'
       - 'tests/project-library.test.ts'
       - 'tests/project-library-storage.test.ts'
+      - 'tests/session-autosave.test.ts'
       - 'tests/e2e/project-library.spec.ts'
       - 'package.json'
       - 'package-lock.json'
@@ -38,7 +40,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx vitest run tests/project-library.test.ts tests/project-library-storage.test.ts
+      - run: npx vitest run tests/project-library.test.ts tests/project-library-storage.test.ts tests/session-autosave.test.ts
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test tests/e2e/project-library.spec.ts --workers=1 --retries=0

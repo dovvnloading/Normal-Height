@@ -263,3 +263,124 @@ test('two tabs cannot overwrite each other and a conflicted document can be save
   expect(resolved.projects.some((entry) => entry.name === 'Second tab terrain')).toBe(true);
   await other.close();
 });
+
+async function storedSession(page: Page) {
+  return page.evaluate(async () => {
+    const raw = localStorage.getItem('normal-height.project.v1');
+    const primary = raw ? JSON.parse(raw) : null;
+    const backup = await new Promise<{
+      project: { name: string }; generation: number; savedAt: number;
+    } | null>((resolve, reject) => {
+      const request = indexedDB.open('normal-height-studio-v1', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('session');
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction('session', 'readonly');
+        const read = tx.objectStore('session').get('latest');
+        tx.oncomplete = () => {
+          db.close();
+          resolve(read.result ?? null);
+        };
+        tx.onabort = () => {
+          db.close();
+          reject(tx.error);
+        };
+      };
+    });
+    return { primary, backup };
+  });
+}
+
+async function expectSession(page: Page, name: string, primary = true) {
+  await expect.poll(async () => (await storedSession(page)).backup?.project.name).toBe(name);
+  await expect(page.locator('.save-state')).toHaveText('Saved locally');
+  const stored = await storedSession(page);
+  if (primary) {
+    expect(stored.primary.name).toBe(name);
+    expect(stored.primary.__nhSession.generation).toBe(stored.backup!.generation);
+  }
+  return stored;
+}
+
+test('last-session recovery survives a clock rollback and a subsequent primary quota failure', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Date.now = () => 2_000_000_000_000;
+  });
+  await openFastProject(page, 'Before clock rollback');
+  const first = await expectSession(page, 'Before clock rollback');
+
+  await page.evaluate(() => { Date.now = () => 1_000_000_000_000; });
+  await rename(page, 'After clock rollback');
+  const second = await expectSession(page, 'After clock rollback');
+  expect(second.backup!.generation).toBeGreaterThan(first.backup!.generation);
+  expect(second.backup!.savedAt).toBeLessThan(first.backup!.savedAt);
+
+  await page.reload();
+  const restore = page.getByRole('button', { name: 'Restore last session', exact: true });
+  await expect(restore).toBeVisible();
+  await expect(page.locator('.project-name')).not.toHaveText('After clock rollback');
+  expect((await storedSession(page)).backup?.project.name).toBe('After clock rollback');
+  await restore.click();
+  await expect(page.locator('.project-name')).toHaveText('After clock rollback');
+  await expectSession(page, 'After clock rollback');
+
+  await page.evaluate(() => {
+    Date.now = () => 500_000_000_000;
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'normal-height.project.v1')
+        throw new DOMException('Injected primary quota', 'QuotaExceededError');
+      return original.call(this, key, value);
+    };
+  });
+  await rename(page, 'After primary quota failure');
+  const third = await expectSession(page, 'After primary quota failure', false);
+  expect(third.primary.name).toBe('After clock rollback');
+  expect(third.backup!.generation).toBeGreaterThan(third.primary.__nhSession.generation);
+  await page.reload();
+  await expect(restore).toBeVisible();
+  await restore.click();
+  await expect(page.locator('.project-name')).toHaveText('After primary quota failure');
+});
+
+test('undo and redo of the initial landscape commit the visible document, even with a full primary', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const name = page.locator('.project-name');
+  await expect(name).not.toHaveText('');
+  const original = (await name.textContent())!;
+  await page.getByRole('button', { name: '2D map', exact: true }).click();
+  await rename(page, 'Intentional edit');
+  await expectSession(page, 'Intentional edit');
+
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(name).toHaveText(original);
+  await expectSession(page, original);
+  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(name).toHaveText('Intentional edit');
+  await expectSession(page, 'Intentional edit');
+
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'normal-height.project.v1')
+        throw new DOMException('Injected primary quota', 'QuotaExceededError');
+      return original.call(this, key, value);
+    };
+  });
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(name).toHaveText(original);
+  const stored = await expectSession(page, original, false);
+  expect(stored.primary.name).toBe('Intentional edit');
+  await page.reload();
+  const restore = page.getByRole('button', { name: 'Restore last session', exact: true });
+  await expect(restore).toBeVisible();
+  await restore.click();
+  await expect(name).toHaveText(original);
+  await expect(page.locator('.toast')).toContainText('Restored ' + original);
+  await expectSession(page, original);
+});
