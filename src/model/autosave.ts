@@ -95,29 +95,29 @@ async function readPrimary(): Promise<SessionRecord<TerrainProject> | null> {
  * writers; an unreadable backup cannot then safely admit a primary-only save.
  */
 async function withSessionLock<T>(run: (locked: boolean) => Promise<T>): Promise<T> {
-  let entered = false;
-  try {
-    const locks = globalThis.navigator?.locks;
-    if (locks)
-      return await locks.request(SESSION_LOCK, () => {
-        entered = true;
-        return run(true);
-      });
-  } catch (error) {
-    if (entered) throw error;
-  }
-  return run(false);
+  const locks = globalThis.navigator?.locks;
+  // A rejected request is not equivalent to an absent API: other writers
+  // may still hold the lock. Never bypass it after a failed acquisition.
+  return locks ? locks.request(SESSION_LOCK, () => run(true)) : run(false);
+}
+
+async function readLatest(): Promise<TerrainProject | null> {
+  const [primary, backup] = await Promise.allSettled([readPrimary(), readSessionBackup()]);
+  return newestSession(
+    primary.status === 'fulfilled' ? primary.value : null,
+    backup.status === 'fulfilled' ? backup.value : null,
+  )?.project ?? null;
 }
 
 /** Offer the newest available valid project, without modifying either store. */
 export async function loadLastSession(): Promise<TerrainProject | null> {
-  return withSessionLock(async () => {
-    const [primary, backup] = await Promise.allSettled([readPrimary(), readSessionBackup()]);
-    return newestSession(
-      primary.status === 'fulfilled' ? primary.value : null,
-      backup.status === 'fulfilled' ? backup.value : null,
-    )?.project ?? null;
-  });
+  try {
+    return await withSessionLock(readLatest);
+  } catch {
+    // Recovery is read-only and can still offer a surviving copy when the
+    // lock is denied. Writes, unlike recovery, must not bypass the lock.
+    return readLatest();
+  }
 }
 
 function tryWritePrimary(project: TerrainProject, stamp: SessionStamp): boolean {
@@ -146,7 +146,7 @@ export async function autosaveProject(
   current: () => boolean,
 ): Promise<AutosaveResult> {
   try {
-    return await withSessionLock(async (locked) => {
+    return await withSessionLock<AutosaveResult>(async (locked) => {
       if (!current()) return 'superseded';
       let primaryCommitted = false;
       let ordered = false;

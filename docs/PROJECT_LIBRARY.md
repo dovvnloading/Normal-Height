@@ -18,7 +18,8 @@ the first intentional edit.
 When the backup cannot be read, an available origin-wide Web Lock permits a
 primary-only commit with a unique marker. Recovery prefers this commit until a
 later ordered backup explicitly acknowledges that marker. If the primary
-cannot be read or neither ordering mechanism is available, autosave reports
+cannot be read, a Web Lock request fails, or neither ordering mechanism is
+available, autosave reports
 **Save unavailable** rather than risking an ambiguous overwrite; download a
 project copy and retry when storage is available. A localStorage quota failure
 on write (with reads still available) does not prevent an IndexedDB save.

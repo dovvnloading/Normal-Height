@@ -344,6 +344,30 @@ test('last-session recovery survives a clock rollback and a subsequent primary q
   await expect(restore).toBeVisible();
   await restore.click();
   await expect(page.locator('.project-name')).toHaveText('After primary quota failure');
+  await expectSession(page, 'After primary quota failure');
+
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'normal-height.project.v1')
+        throw new DOMException('Injected primary quota', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    };
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === 'session')
+        throw new DOMException('Injected backup quota', 'QuotaExceededError');
+      return put.apply(this, args);
+    };
+  });
+  await rename(page, 'Neither store committed');
+  await expect(page.locator('.save-state')).toHaveText('Save unavailable');
+  expect((await storedSession(page)).primary.name).toBe('After primary quota failure');
+  expect((await storedSession(page)).backup?.project.name).toBe('After primary quota failure');
+  await page.reload();
+  await expect(restore).toBeVisible();
+  await restore.click();
+  await expect(page.locator('.project-name')).toHaveText('After primary quota failure');
 });
 
 test('undo and redo of the initial landscape commit the visible document, even with a full primary', async ({
@@ -383,4 +407,33 @@ test('undo and redo of the initial landscape commit the visible document, even w
   await expect(name).toHaveText(original);
   await expect(page.locator('.toast')).toContainText('Restored ' + original);
   await expectSession(page, original);
+});
+
+test('concurrent tabs commit distinct generations and recover the last admitted snapshot', async ({
+  page,
+}) => {
+  await page.addInitScript(() => { Date.now = () => 2_000_000_000_000; });
+  await openFastProject(page, 'First tab');
+  await expectSession(page, 'First tab');
+  const other = await page.context().newPage();
+  try {
+    await other.addInitScript(() => { Date.now = () => 1_000_000_000_000; });
+    await openFastProject(other, 'Second tab');
+    const before = await expectSession(other, 'Second tab');
+    await Promise.all([rename(page, 'Concurrent first'), rename(other, 'Concurrent second')]);
+    await expect.poll(async () => (await storedSession(page)).backup?.generation ?? 0)
+      .toBe(before.backup!.generation + 2);
+    await expect(page.locator('.save-state')).toHaveText('Saved locally');
+    await expect(other.locator('.save-state')).toHaveText('Saved locally');
+    const latest = await storedSession(page);
+    const name = latest.backup!.project.name;
+    expect(['Concurrent first', 'Concurrent second']).toContain(name);
+    expect(latest.primary.name).toBe(name);
+    expect(latest.primary.__nhSession.generation).toBe(latest.backup!.generation);
+    await page.reload();
+    await page.getByRole('button', { name: 'Restore last session', exact: true }).click();
+    await expect(page.locator('.project-name')).toHaveText(name);
+  } finally {
+    await other.close();
+  }
 });

@@ -306,6 +306,18 @@ describe('last-session durable generation ordering', () => {
     expect((await loadLastSession())?.name).toBe('Last good');
   });
 
+  it('never bypasses a rejected Web Lock request, but can still read the last valid save', async () => {
+    await save('Last good');
+    const request = vi.fn(async () => {
+      throw new DOMException('Lock denied', 'SecurityError');
+    });
+    vi.stubGlobal('navigator', { locks: { request } });
+    expect(await save('Uncoordinated writer')).toBe('unavailable');
+    expect(primary().name).toBe('Last good');
+    expect((await readSessionBackup())?.generation).toBe(1);
+    expect((await loadLastSession())?.name).toBe('Last good');
+  });
+
   it('recovers from a corrupt primary without losing the validated backup', async () => {
     await save('Validated backup');
     values.set(STORAGE_KEY, '{"version":99,"__nhSession":{"savedAt":100,"generation":999}}');
