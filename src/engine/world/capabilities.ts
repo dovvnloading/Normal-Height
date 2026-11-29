@@ -35,10 +35,12 @@ export function describeWorldGraph(
   const stages: WorldStageReport[] = plan.stages.map((stage) => {
     const node = plan.byId.get(stage.nodeId)!,
       global = isWorldGlobalNode(node, stage.inputs.length > 0);
-    const simulation =
-      node.kind === 'hydraulic' && !['droplet', 'watershed'].includes(String(node.params.method))
-        ? Math.min(512, world.globalResolution)
-        : world.globalResolution;
+    const method = String(node.params.method ?? 'landscape');
+    const layeredHydraulic =
+      node.kind === 'hydraulic' && !['droplet', 'watershed'].includes(method);
+    const simulation = layeredHydraulic
+      ? Math.min(512, world.globalResolution)
+      : world.globalResolution;
     const scope = node.kind === 'warp' ? 'local' : stage.scope;
     let reason = global
       ? `${world.globalResolution} × ${world.globalResolution} whole-domain CPU reference; interpolated to requested samples.`
@@ -67,7 +69,10 @@ export function describeWorldGraph(
       scope,
       mode: global ? 'reconstructed' : 'native',
       backend: 'cpu-reference',
-      algorithmVersion: `world-1/${node.kind}/${node.params.noiseModel ?? 'reference'}`,
+      algorithmVersion:
+        global && layeredHydraulic
+          ? `world-2/hydraulic/${['fluid', 'hybrid'].includes(method) ? method : 'landscape'}`
+          : `world-1/${node.kind}/${node.params.noiseModel ?? 'reference'}`,
       samplesX: global ? simulation : d.cellsX + 1,
       samplesZ: global ? simulation : d.cellsZ + 1,
       spacingX: d.width / (global ? simulation - 1 : d.cellsX),

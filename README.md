@@ -291,6 +291,13 @@ the saved project structure. Existing saved nodes with explicit methods keep
 their algorithm; missing method values still use landscape evolution. No
 automatic migration is needed.
 
+The layered hillslope solver accounts for gross incoming sediment and outgoing
+soil/bedrock separately, even when they cancel in surface elevation. Rebuilding
+saved landscape, fluid, or hybrid projects with hillslope transport enabled can
+therefore produce different later-cycle terrain samples. Previously exported
+files are unchanged; persisted World preview results from older solvers are
+invalidated and rebuilt. Legacy watershed and droplet methods are unchanged.
+
 The two latest solvers expose an additional `sedimentBudget` result for
 debugging: eroded, deposited, **boundary-exported**, and **still-suspended**
 material in approximate cubic meters, with a numerical balance residual.
