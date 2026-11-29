@@ -14,7 +14,7 @@ export interface HillslopeWorkspace {
   south: Float64Array;
   demand: Float64Array;
   fraction: Float64Array;
-  change: Float64Array;
+  incoming: Float64Array;
 }
 
 export function createHillslopeWorkspace(length: number): HillslopeWorkspace {
@@ -23,7 +23,7 @@ export function createHillslopeWorkspace(length: number): HillslopeWorkspace {
     south: new Float64Array(length),
     demand: new Float64Array(length),
     fraction: new Float64Array(length),
-    change: new Float64Array(length),
+    incoming: new Float64Array(length),
   };
 }
 
@@ -41,18 +41,17 @@ export function relaxLayeredHillslope(
 ): void {
   if (!(rate > 0) || n < 2) return;
   const length = n * n;
-  const { east, south, demand, fraction, change } = work;
+  const { east, south, demand, fraction, incoming } = work;
   if (
     height.length !== length || mobile.length !== length ||
     bedrock.length !== length || (mask && mask.length !== length) ||
     east.length !== length || south.length !== length ||
     demand.length !== length || fraction.length !== length ||
-    change.length !== length
+    incoming.length !== length
   ) throw new Error('Hillslope relaxation requires aligned height, material, and workspace arrays.');
   east.fill(0);
   south.fill(0);
   demand.fill(0);
-  change.fill(0);
   // An explicit four-neighbour relaxation must remain below the diffusion
   // stability limit even at maximum artistic duration and hillslope strength.
   const stableRate = Math.min(0.18, rate);
@@ -93,33 +92,31 @@ export function relaxLayeredHillslope(
     fraction[i] = (loose + rock) / requested;
   }
 
-  // Apply the scaled pair fluxes together. All transferred material becomes
-  // mobile sediment at the receiver; only the excess over donor soil supply
-  // is weathered from bedrock.
+  // The donor fractions are fixed; reuse the demand buffer for actual exports.
+  // Accumulate gross fluxes, not just their net surface change: incoming
+  // sediment cannot supply an outgoing transfer in this same frozen step.
+  const outgoing = demand;
+  outgoing.fill(0);
+  incoming.fill(0);
+  const transfer = (i: number, j: number, signed: number) => {
+    const donor = signed > 0 ? i : j;
+    const receiver = signed > 0 ? j : i;
+    const amount = Math.abs(signed) * fraction[donor];
+    outgoing[donor] += amount;
+    incoming[receiver] += amount;
+  };
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
     const i = y * n + x;
-    if (x + 1 < n && east[i]) {
-      const signed = east[i] * fraction[east[i] > 0 ? i : i + 1];
-      change[i] -= signed;
-      change[i + 1] += signed;
-    }
-    if (y + 1 < n && south[i]) {
-      const signed = south[i] * fraction[south[i] > 0 ? i : i + n];
-      change[i] -= signed;
-      change[i + n] += signed;
-    }
+    if (x + 1 < n && east[i]) transfer(i, i + 1, east[i]);
+    if (y + 1 < n && south[i]) transfer(i, i + n, south[i]);
   }
   for (let i = 0; i < length; i++) {
-    const delta = change[i];
-    if (delta === 0) continue;
-    if (delta < 0) {
-      const lost = -delta;
-      const loose = Math.min(Math.max(0, mobile[i]), lost);
-      mobile[i] -= loose;
-      bedrock[i] -= lost - loose;
-    } else {
-      mobile[i] += delta;
-    }
+    const exported = outgoing[i], received = incoming[i];
+    if (exported === 0 && received === 0) continue;
+    const loose = Math.min(Math.max(0, mobile[i]), exported);
+    const rock = Math.min(exported - loose, Math.max(0, bedrock[i] - floor));
+    bedrock[i] -= rock;
+    mobile[i] = mobile[i] - loose + received;
     height[i] = bedrock[i] + mobile[i];
   }
 }

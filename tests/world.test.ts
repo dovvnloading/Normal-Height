@@ -86,6 +86,23 @@ function expectCrop(
 }
 
 describe('World domain contracts', () => {
+  it('reports the corrected layered hydraulic solver version without changing legacy methods', () => {
+    for (const method of [undefined, 'landscape', 'fluid', 'hybrid', 'droplet', 'watershed']) {
+      const erosion = node('hydro', 'hydraulic', method ? { method } : {});
+      const scene = project([erosion]), world = definition(scene);
+      world.domain.depth = world.domain.width;
+      const { stages, capability } = describeWorldGraph(scene, world);
+      expect(capability.supported).toBe(true);
+      const expected = method === 'droplet' || method === 'watershed'
+        ? 'world-1/hydraulic/reference'
+        : `world-2/hydraulic/${method ?? 'landscape'}`;
+      expect(stages.find((stage) => stage.nodeId === 'hydro')?.algorithmVersion).toBe(expected);
+      erosion.bypassed = true;
+      const bypassed = describeWorldGraph(scene, world).stages.find((stage) => stage.nodeId === 'hydro');
+      expect(bypassed?.mode).toBe('native');
+      expect(bypassed?.algorithmVersion).toBe('world-1/hydraulic/reference');
+    }
+  });
   it('validates before allocation and preserves explicit interval counts', () => {
     const world = definition();
     expect(validateWorldDefinition(world)).toBeNull();
