@@ -18,6 +18,9 @@ interface HeightAudit {
 }
 interface BrowserAudit {
   heights: HeightAudit[];
+  requests: number;
+  holdErrors?: boolean;
+  heldError?: { progress: () => void; deliver: () => void };
   raster?: ImageData;
 }
 type AuditedWindow = Window & typeof globalThis & { __terrainAudit: BrowserAudit };
@@ -26,13 +29,35 @@ type AuditedWindow = Window & typeof globalThis & { __terrainAudit: BrowserAudit
 async function observeHeightBuffers(page: Page) {
   await page.addInitScript(() => {
     const scope = window as AuditedWindow;
-    scope.__terrainAudit = { heights: [] };
+    scope.__terrainAudit = { heights: [], requests: 0 };
     const NativeWorker = window.Worker;
     window.Worker = class extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
         this.addEventListener('message', async (event: MessageEvent) => {
           const response = event.data;
+          if (response?.type === 'error' && scope.__terrainAudit.holdErrors) {
+            // Hold a real terminal reply at the Worker boundary. Retain its
+            // original handler, even if cancellation replaces this worker.
+            event.stopImmediatePropagation();
+            const handler = this.onmessage;
+            scope.__terrainAudit.heldError = {
+              progress: () =>
+                handler?.call(
+                  this,
+                  new MessageEvent('message', {
+                    data: {
+                      type: 'progress',
+                      id: response.id,
+                      progress: 0.99,
+                      stage: 'Obsolete terrain progress',
+                    },
+                  }),
+                ),
+              deliver: () => handler?.call(this, event),
+            };
+            return;
+          }
           const height = response?.result?.field?.height;
           if (response?.type !== 'result' || !(height instanceof Float32Array)) return;
           // Copy before the application receives the message; audit every Float32 bit.
@@ -48,12 +73,35 @@ async function observeHeightBuffers(page: Page) {
           });
         });
       }
+
+      postMessage(message: unknown, transferOrOptions?: Transferable[] | StructuredSerializeOptions) {
+        if (message && typeof message === 'object' && 'type' in message && message.type === 'generate')
+          scope.__terrainAudit.requests++;
+        if (Array.isArray(transferOrOptions)) super.postMessage(message, transferOrOptions);
+        else super.postMessage(message, transferOrOptions);
+      }
     };
   });
 }
 
 async function heightAudits(page: Page) {
   return page.evaluate(() => (window as AuditedWindow).__terrainAudit.heights);
+}
+
+async function terrainRequests(page: Page) {
+  return page.evaluate(() => (window as AuditedWindow).__terrainAudit.requests);
+}
+
+async function disconnectOutput(page: Page) {
+  const connection = graph(page).getByRole('group', {
+    name: 'Edge from thermal to output',
+    exact: true,
+  });
+  await connection.focus();
+  await connection.press('Enter');
+  await expect(connection).toHaveClass(/selected/);
+  await connection.press('Delete');
+  await expect(graph(page).locator('.react-flow__edge')).toHaveCount(3);
 }
 
 async function rememberRaster(page: Page) {
@@ -657,17 +705,10 @@ test('a broken output connection reports an error, preserves terrain, and recove
   await expect.poll(async () => (await heightAudits(page)).length).toBeGreaterThan(0);
   const originalAudits = await heightAudits(page);
   const originalHeight = originalAudits.at(-1)!;
+  const originalRequests = await terrainRequests(page);
   await rememberRaster(page);
   await capture(page, testInfo, 'undo-original-heightmap.png');
-  const connection = graph(page).getByRole('group', {
-    name: 'Edge from thermal to output',
-    exact: true,
-  });
-  await connection.focus();
-  await connection.press('Enter');
-  await expect(connection).toHaveClass(/selected/);
-  await connection.press('Delete');
-  await expect(graph(page).locator('.react-flow__edge')).toHaveCount(3);
+  await disconnectOutput(page);
   await expect(page.locator('.graph-error')).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('.graph-error')).toContainText(
     'The last successful terrain remains visible.',
@@ -679,10 +720,12 @@ test('a broken output connection reports an error, preserves terrain, and recove
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(graph(page).locator('.react-flow__edge')).toHaveCount(4);
   await ready(page);
-  // A fresh completed worker result is required, not merely the old ready state.
-  await expect
-    .poll(async () => (await heightAudits(page)).length, { timeout: 60_000 })
-    .toBeGreaterThan(originalAudits.length);
+  // Recovery reuses the exact last successful field, not a replacement build.
+  // Wait beyond the 360 ms debounce to detect accidental regeneration.
+  await page.waitForTimeout(500);
+  await ready(page);
+  expect(await terrainRequests(page)).toBe(originalRequests + 1);
+  expect(await heightAudits(page)).toEqual(originalAudits);
   const restoredHeight = (await heightAudits(page)).at(-1)!;
   await page.evaluate(
     () =>
@@ -692,7 +735,11 @@ test('a broken output connection reports an error, preserves terrain, and recove
   );
   const rasterDelta = await compareRaster(page);
   await testInfo.attach('undo-data-and-raster-audit.json', {
-    body: JSON.stringify({ originalHeight, restoredHeight, rasterDelta }, null, 2),
+    body: JSON.stringify(
+      { originalHeight, restoredHeight, rasterDelta, reused: true, requests: await terrainRequests(page) },
+      null,
+      2,
+    ),
     contentType: 'application/json',
   });
   await capture(page, testInfo, 'undo-restored-heightmap.png');
@@ -702,9 +749,86 @@ test('a broken output connection reports an error, preserves terrain, and recove
   expect(restoredHeight.sha256).toBe(originalHeight.sha256);
   expect(rasterDelta.sameDimensions).toBe(true);
   // Canvas readback can switch Chromium from GPU to CPU resampling. Require the
-  // displayed terrain to agree within two 8-bit levels, while raw heights above
-  // must be bit-for-bit identical across every sample. Exclude border antialiasing.
+  // displayed terrain to agree within two 8-bit levels; the worker audit above
+  // confirms no replacement field was delivered. Exclude border antialiasing.
   expect(rasterDelta.centerMaxChannelDelta).toBeLessThanOrEqual(2);
+});
+
+test('obsolete Terrain worker progress and errors cannot survive edits or manual undo', async ({
+  page,
+}) => {
+  await heightView(page);
+  const initialMap = await mapFingerprint(page);
+  await expect.poll(async () => (await heightAudits(page)).length).toBeGreaterThan(0);
+  const initialAudits = await heightAudits(page);
+  const initialRequests = await terrainRequests(page);
+  const status = page.locator('.status-bar');
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  await page.locator('.auto-build input').uncheck();
+  await page.evaluate(() => {
+    (window as AuditedWindow).__terrainAudit.holdErrors = true;
+  });
+  const startHeldFailure = async () => {
+    await disconnectOutput(page);
+    await page.getByRole('button', { name: 'Build terrain', exact: true }).click();
+    await expect
+      .poll(() => page.evaluate(() => !!(window as AuditedWindow).__terrainAudit.heldError))
+      .toBe(true);
+  };
+  const deliverHeldFailure = () =>
+    page.evaluate(() => {
+      const audit = (window as AuditedWindow).__terrainAudit;
+      const held = audit.heldError!;
+      audit.heldError = undefined;
+      held.deliver();
+    });
+
+  // Manual mode guarantees there is no replacement request to mask the
+  // semantic guard. Change the graph while the original reply is still queued.
+  await startHeldFailure();
+  const seed = page.getByRole('spinbutton', { name: 'World seed', exact: true });
+  await editNumber(seed, (await seed.inputValue()) === '97531' ? '97532' : '97531');
+  await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+  await page.evaluate(() => (window as AuditedWindow).__terrainAudit.heldError!.progress());
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect(status).not.toContainText('Obsolete terrain progress');
+  await deliverHeldFailure();
+  await expect(status).toContainText('Preview out of date');
+  await expect(page.locator('.graph-error')).toHaveCount(0);
+  expect(await mapFingerprint(page)).toBe(initialMap);
+  await undo.click(); // Restore the failed signature: no stale error may resurrect.
+  await expect(status).toContainText('Preview out of date');
+  await expect(page.locator('.graph-error')).toHaveCount(0);
+  await undo.click();
+  await expect(graph(page).locator('.react-flow__edge')).toHaveCount(4);
+  await ready(page);
+
+  // Undo before the real error arrives; an already queued callback from the
+  // cancelled request must not replace the ready state.
+  await startHeldFailure();
+  await undo.click();
+  await ready(page);
+  await deliverHeldFailure();
+  await ready(page);
+
+  // A genuine current failure still appears in manual mode and can be undone.
+  await page.evaluate(() => {
+    (window as AuditedWindow).__terrainAudit.holdErrors = false;
+  });
+  await disconnectOutput(page);
+  await page.getByRole('button', { name: 'Build terrain', exact: true }).click();
+  await expect(page.locator('.graph-error')).toBeVisible();
+  await expect(status).toContainText('Graph needs attention');
+  await undo.click();
+  await ready(page);
+  expect(await terrainRequests(page)).toBe(initialRequests + 3);
+  expect(await heightAudits(page)).toEqual(initialAudits);
+  expect(await mapFingerprint(page)).toBe(initialMap);
 });
 
 test('protects the graph inside a modal and exports a real 512-square 16-bit PNG bundle', async ({

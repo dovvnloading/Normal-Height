@@ -367,6 +367,21 @@ describe('persistent worker scheduling', () => {
     expect(callbacks.result).toHaveBeenCalledOnce();
   });
 
+  it('retires an idle crashed worker without publishing a second terminal callback', () => {
+    const { client, workers, callbacks } = setup();
+    const project = scene();
+    client.generate(project, undefined, callbacks);
+    workers[0].reply({ type: 'result', id: workers[0].requests[0].id, result: run(project) });
+    expect(callbacks.result).toHaveBeenCalledOnce();
+    workers[0].onerror?.({ message: 'Late native worker error' } as ErrorEvent);
+    expect(workers[0].terminated).toBe(true);
+    expect(callbacks.error).not.toHaveBeenCalled();
+    client.generate(project, undefined, callbacks);
+    expect(workers).toHaveLength(2);
+    workers[1].onerror?.({ message: 'Active worker error' } as ErrorEvent);
+    expect(callbacks.error).toHaveBeenCalledExactlyOnceWith('Active worker error');
+  });
+
   it('preserves idle caches on cancel and recovers from worker errors', () => {
     const { client, workers, callbacks } = setup();
     const project = scene();

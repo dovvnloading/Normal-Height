@@ -1,0 +1,48 @@
+name: Terrain recovery browser acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/hooks/useTerrainEngine.ts'
+      - 'src/engine/compute/client.ts'
+      - 'src/engine/plan/graph.ts'
+      - 'src/engine/terrain.worker.ts'
+      - 'src/App.tsx'
+      - 'src/components/NodeGraph.tsx'
+      - 'tests/e2e/studio.spec.ts'
+      - 'playwright*.config.ts'
+      - 'package*.json'
+      - '.github/workflows/terrain-recovery-qa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terrain-recovery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recovery:
+    name: Terrain undo and obsolete worker replies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test tests/e2e/studio.spec.ts --grep 'broken output connection|obsolete Terrain worker' --workers=1 --retries=0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terrain-recovery-evidence
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 14

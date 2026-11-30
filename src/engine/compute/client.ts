@@ -52,7 +52,11 @@ export class TerrainComputeClient {
       };
       worker.onerror = (event) => {
         if (id !== this.epoch) return;
+        const wasActive = this.active;
         this.reset();
+        // A native error after a terminal reply invalidates the idle worker,
+        // not the already completed request or its published terrain.
+        if (!wasActive) return;
         callbacks.error(
           event.message ||
             'The terrain worker stopped unexpectedly. Try a lower working resolution.',
