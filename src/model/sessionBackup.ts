@@ -1,18 +1,13 @@
 import { parseProject } from './project';
 import type { TerrainProject } from './types';
+import { readSessionStamp, type SessionRecord, type SessionStamp } from './sessionOrder';
 
 const DATABASE_NAME = 'normal-height-studio-v1';
 const STORE_NAME = 'session';
 const SESSION_KEY = 'latest';
 
-export interface SessionBackup {
-  project: TerrainProject;
-  savedAt: number;
-}
-
-function validTimestamp(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
+export type SessionBackup = SessionRecord<TerrainProject>;
+export type BackupWriteResult = 'committed' | 'superseded';
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -144,16 +139,10 @@ export function readSessionBackup(): Promise<SessionBackup | null> {
           result(null);
           return;
         }
-        if (
-          !raw ||
-          typeof raw !== 'object' ||
-          !('savedAt' in raw) ||
-          !validTimestamp(raw.savedAt) ||
-          !('project' in raw)
-        ) {
+        const stamp = readSessionStamp(raw);
+        if (!stamp || !raw || typeof raw !== 'object' || !('project' in raw))
           throw new Error('The session backup has invalid metadata.');
-        }
-        result({ project: parseProject(raw.project), savedAt: raw.savedAt });
+        result({ project: parseProject(raw.project), ...stamp });
       } catch (error) {
         fail(error);
       }
@@ -161,30 +150,34 @@ export function readSessionBackup(): Promise<SessionBackup | null> {
   });
 }
 
-/** Write the structured-cloned project only if it is at least as recent as the
- * current backup. The comparison and write share one readwrite transaction,
- * so an older autosave completing late cannot replace a newer edit. */
-export function writeSessionBackup(project: TerrainProject, savedAt: number): Promise<void> {
-  if (!validTimestamp(savedAt))
-    return Promise.reject(new Error('Session backup timestamp is invalid.'));
-  return sessionTransaction<void>('readwrite', (store, result, fail) => {
+/**
+ * Serialize allocation and admission across tabs in one readwrite transaction.
+ * prepare synchronously reads/commits the independent primary and returns
+ * the exact same generation for the backup. No await occurs inside the
+ * transaction. The primary may survive an aborted backup transaction.
+ */
+export function writeSessionBackup(
+  project: TerrainProject,
+  current: () => boolean,
+  prepare: (previous: SessionStamp | null) => SessionStamp,
+): Promise<BackupWriteResult> {
+  if (!current()) return Promise.resolve('superseded');
+  return sessionTransaction<BackupWriteResult>('readwrite', (store, result, fail) => {
     const request = store.get(SESSION_KEY);
     request.onerror = () =>
       fail(request.error ?? new Error('Could not check the previous session backup.'));
     request.onsuccess = () => {
       try {
-        const previous: unknown = request.result;
-        const previousTimestamp =
-          previous && typeof previous === 'object' && 'savedAt' in previous
-            ? previous.savedAt
-            : undefined;
-        if (!validTimestamp(previousTimestamp) || savedAt >= previousTimestamp) {
-          // IDB performs the structured clone synchronously when put is called.
-          const write = store.put({ project, savedAt } satisfies SessionBackup, SESSION_KEY);
-          write.onerror = () =>
-            fail(write.error ?? new Error('Could not save the session backup.'));
+        if (!current()) {
+          result('superseded');
+          return;
         }
-        result(undefined);
+        const stamp = prepare(readSessionStamp(request.result));
+        // IDB performs the structured clone synchronously when put is called.
+        const write = store.put({ project, ...stamp } satisfies SessionBackup, SESSION_KEY);
+        write.onerror = () =>
+          fail(write.error ?? new Error('Could not save the session backup.'));
+        result('committed');
       } catch (error) {
         fail(error);
       }

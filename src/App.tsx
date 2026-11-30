@@ -40,7 +40,6 @@ import { MAX_GRAPH_NODES, GRAPH_NODE_LIMIT_ERROR, inputHandle, validateGraph } f
 import { STUDIO_KERNELS } from './model/noiseStudio';
 import { createProject, PRESETS } from './model/presets';
 import { parseProject, saveProject } from './model/project';
-import { readSessionBackup, writeSessionBackup } from './model/sessionBackup';
 import { projectStorageBytes, PROJECT_STORAGE_ERROR } from './model/projectStorage';
 import { autosaveProject, loadLastSession } from './model/autosave';
 import { appendUndoSnapshot } from './model/history';
@@ -69,7 +68,6 @@ const WorldStudio = lazy(() =>
 
 type ThemeMode = 'light' | 'dark';
 const THEME_STORAGE_KEY = 'normal-height.theme.v1';
-const SAVE_TIME_KEY = 'normal-height.project-saved-at.v1';
 function savedTheme(): ThemeMode | null {
   try {
     const choice = localStorage.getItem(THEME_STORAGE_KEY);
@@ -93,6 +91,7 @@ export default function App() {
   const [initial] = useState(() => createProject());
   const [project, setProject] = useState(initial);
   const projectRef = useRef(project);
+  const sessionStarted = useRef(false);
   projectRef.current = project;
   const {
     binding: libraryBinding,
@@ -269,6 +268,7 @@ export default function App() {
       const paintChanged =
         next.materialPaint !== previous.materialPaint || next.paintLayers !== previous.paintLayers;
       const changed = paintChanged || projectSnapshot(next) !== projectSnapshot(previous);
+      if (changed || next !== previous) sessionStarted.current = true;
       if (!changed && !pendingMove.current) {
         // Identical portable documents can still belong to different saved
         // projects; switching them must update identity without an undo step.
@@ -304,6 +304,7 @@ export default function App() {
   const undo = useCallback(() => {
     const previous = past.current.pop();
     if (!previous) return;
+    sessionStarted.current = true;
     future.current.push(projectRef.current);
     pendingMove.current = null;
     lastEdit.current = { group: '', time: 0 };
@@ -315,6 +316,7 @@ export default function App() {
   const redo = useCallback(() => {
     const next = future.current.pop();
     if (!next) return;
+    sessionStarted.current = true;
     past.current.push(projectRef.current);
     pendingMove.current = null;
     lastEdit.current = { group: '', time: 0 };
@@ -325,65 +327,36 @@ export default function App() {
   }, [selectLibraryProject]);
   useEffect(() => {
     let active = true;
-    void Promise.allSettled([loadLastSession(), readSessionBackup()]).then(
-      ([primary, storedBackup]) => {
-        if (!active || projectRef.current !== initial) return;
-        const previous = primary.status === 'fulfilled' ? primary.value : null;
-        const backup = storedBackup.status === 'fulfilled' ? storedBackup.value : null;
-        let primaryTime = 0;
-        try {
-          primaryTime = Number(localStorage.getItem(SAVE_TIME_KEY)) || 0;
-        } catch {
-          /* optional */
-        }
-        // Imported raster sessions may use an IndexedDB pointer. The independent
-        // backup also recovers painted projects when publishing that pointer or a
-        // normal JSON session fails because localStorage has reached its quota.
-        setLastSession(
-          backup && (!previous || backup.savedAt >= primaryTime) ? backup.project : previous,
-        );
-      },
-    );
+    void loadLastSession().then((previous) => {
+      if (active && !sessionStarted.current && projectRef.current === initial)
+        setLastSession(previous);
+    }).catch(() => {
+      // The editor remains usable if recovery storage is unavailable.
+    });
     return () => {
       active = false;
     };
   }, [initial]);
   useEffect(() => {
-    // The untouched starting landscape is not saved over the last session;
-    // the first edit (or a restore) starts autosaving and retires the offer.
-    if (project === initial) return;
+    // Untouched startup protects the previous session, but undo may restore
+    // the exact original project object after authoring has already begun.
+    if (!sessionStarted.current) return;
     setLastSession(null);
     setSaved(false);
+    setStorageError(false);
     let active = true;
+    const current = () => active && projectRef.current === project;
     const timer = setTimeout(async () => {
-      const savedAt = Date.now();
-      let primarySaved = false;
-      try {
-        await autosaveProject(project, () => active);
-        if (active) {
-          primarySaved = true;
-          localStorage.setItem(SAVE_TIME_KEY, String(savedAt));
-        }
-      } catch {
-        /* Large paint projects use the IndexedDB backup below. */
-      }
-      if (!active) return;
-      let backupSaved = false;
-      try {
-        await writeSessionBackup(project, savedAt);
-        backupSaved = true;
-      } catch {
-        /* Either storage backend can independently preserve the session. */
-      }
-      if (!active || projectRef.current !== project) return;
-      setSaved(primarySaved || backupSaved);
-      setStorageError(!primarySaved && !backupSaved);
+      const result = await autosaveProject(project, current);
+      if (!current() || result === 'superseded') return;
+      setSaved(result === 'committed');
+      setStorageError(result === 'unavailable');
     }, 600);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [project, initial]);
+  }, [project]);
   useEffect(() => {
     if (previewNodeId && !project.graph.nodes.some((n) => n.id === previewNodeId))
       setPreviewNodeId(undefined);

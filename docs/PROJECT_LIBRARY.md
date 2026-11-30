@@ -2,6 +2,39 @@
 
 Open **Projects and revisions** in the application header to keep named projects and checkpoints in the current browser. This is independent of the existing last-session autosave: an untouched starting landscape still does not overwrite the previous session, and downloading a `.nhterrain.json` file continues to work as before.
 
+## Last-session recovery
+
+Last-session autosave uses a logical generation instead of the device clock.
+Each new generation is allocated while holding an IndexedDB readwrite transaction
+and is stored with both complete payloads (a single localStorage JSON value
+and a structured-cloned IndexedDB backup). A quota or commit failure in one
+store does not invalidate the other successful commit. Concurrent tabs are
+ordered by admission to the save transaction, not by their wall clocks; this is
+a single recovery slot, not the project library's per-document conflict history.
+A queued save that is no longer current is skipped, and only an actual commit
+can report **Saved locally**. Undo back to the initial landscape is saved after
+the first intentional edit.
+
+When the backup cannot be read, an available origin-wide Web Lock permits a
+primary-only commit with a unique marker. Recovery prefers this commit until a
+later ordered backup explicitly acknowledges that marker. If the primary
+cannot be read, a Web Lock request fails, or neither ordering mechanism is
+available, autosave reports
+**Save unavailable** rather than risking an ambiguous overwrite; download a
+project copy and retry when storage is available. A localStorage quota failure
+on write (with reads still available) does not prevent an IndexedDB save.
+Large raster/paint projects can exceed the primary quota and then use the
+IndexedDB backup alone. As before, clearing or losing the only readable
+browser store can lose that recovery copy.
+
+Existing timestamp-only primary/backup records and the old raster pointer
+remain readable. When both records are legacy, recovery uses their original
+timestamp comparison (an already ambiguous pre-upgrade history cannot be
+reconstructed). The next successful edit writes generation metadata; no
+portable project format migration is needed. The old separate raster store
+is not rewritten or deleted. Reload any older open application tabs before
+editing, since pre-upgrade code does not participate in this protocol.
+
 ## Designer workflow
 
 - **Save checkpoint** records the complete current document, including its graph, imported height data, World settings, materials, masks, and paint. An optional note describes the change. Repeating a save of identical content does not add a redundant revision.
