@@ -42,6 +42,8 @@ export type WorldExportState =
       status: 'running';
       id: number;
       phase: WorldExportPhase;
+      /** False once a direct file save enters its irreversible commit boundary. */
+      canCancel: boolean;
       stage: string;
       /** Only counted phase work gets a percentage. Compilation and ZIP finalization do not. */
       progress: number | null;
@@ -74,6 +76,8 @@ interface Run {
   stage: string;
   detail?: WorldExportProgress;
 }
+
+const canCancel = (run: Run) => !(run.sink === 'file' && run.finishing);
 
 const text = (error: unknown, fallback: string) =>
   error instanceof Error && error.message ? error.message : fallback;
@@ -148,15 +152,15 @@ export class WorldExportClient {
 
   cancel(): void {
     const run = this.run;
-    if (!run) return;
+    if (!run || !canCancel(run)) return;
     this.release(run, true);
     this.publish({ status: 'cancelled', bytes: run.bytes });
   }
 
-  /** Silent unmount cleanup, including a picker that has not resolved yet. */
+  /** Silent unmount cleanup. An in-flight file commit owns its close until settlement. */
   dispose(): void {
     const run = this.run;
-    if (run) this.release(run, true);
+    if (run) this.release(run, canCancel(run));
     else ++this.generation;
   }
 
@@ -183,9 +187,9 @@ export class WorldExportClient {
       run.stage = 'Preparing world package';
       this.report(run);
       worker.onmessage = ({ data }) => {
-        if (!this.current(run) || run.worker !== worker || data.id !== run.id) return;
+        if (!this.current(run) || run.worker !== worker || data.id !== run.id || run.finishing)
+          return;
         if (data.type === 'progress') {
-          if (run.finishing) return;
           run.detail = data.detail;
           run.stage = data.stage;
           run.phase =
@@ -218,11 +222,11 @@ export class WorldExportClient {
           );
       };
       worker.onerror = (event) => {
-        if (this.current(run) && run.worker === worker)
+        if (this.current(run) && run.worker === worker && !run.finishing)
           this.fail(run, event.message || 'World export stopped unexpectedly. Retry the package.');
       };
       worker.onmessageerror = () => {
-        if (this.current(run) && run.worker === worker)
+        if (this.current(run) && run.worker === worker && !run.finishing)
           this.fail(run, 'Could not read the exported data. Retry the package.');
       };
       worker.postMessage({ type: 'export', id: run.id, options: run.options });
@@ -262,16 +266,22 @@ export class WorldExportClient {
     data: Extract<WorldExportResponse, { type: 'complete' }>,
   ): Promise<void> {
     if (run.finishing) return;
+    // All writes have settled. From here on, abort cannot reliably prevent a
+    // file replacement. Reserve the commit before publishing its UI state;
+    // even a synchronous cancel callback must not retire it.
     run.finishing = true;
+    const writer = run.writer;
     run.phase = 'saving';
-    run.stage = run.writer ? 'Finishing file save' : 'Preparing browser download';
+    run.stage = writer ? 'Finalizing file — cancellation unavailable' : 'Preparing browser download';
     run.detail = undefined;
     this.report(run);
-    if (run.writer) {
-      await run.writer.close();
+    if (writer) {
+      // Keep ownership of this close even if disposal retires the UI.
+      await writer.close();
       if (!this.current(run)) return;
       run.writer = null;
     } else {
+      if (!this.current(run)) return;
       this.download(new Blob(run.chunks, { type: 'application/zip' }), data.filename);
     }
     if (!this.current(run)) return;
@@ -304,6 +314,7 @@ export class WorldExportClient {
       status: 'running',
       id: run.id,
       phase: run.phase,
+      canCancel: canCancel(run),
       stage: run.stage,
       progress: counted ? Math.max(0, Math.min(1, detail!.completed! / detail!.total!)) : null,
       ...(counted ? { completed: detail!.completed, total: detail!.total } : {}),

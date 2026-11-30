@@ -341,22 +341,120 @@ describe('World package lifecycle', () => {
     expect(h.last()?.status).toBe('success');
   });
 
-  it('cancels final file close without publishing late success', async () => {
-    const h = harness(),
-      close = h.holdClose();
+  it.each([false, true])(
+    'preserves the actual native stream close outcome (reject=%s) despite late cancellation',
+    async (rejectClose) => {
+      const h = harness();
+      const open = h.holdOpen();
+      const entered = deferred<void>();
+      const close = deferred<void>();
+      const original = [9, 8];
+      let destination = original;
+      let pending: number[] = [];
+      let aborts = 0;
+      const writer = new WritableStream<ArrayBuffer>({
+        write(bytes) {
+          pending = pending.concat([...new Uint8Array(bytes)]);
+        },
+        async close() {
+          entered.resolve();
+          await close.promise;
+          destination = pending;
+        },
+        abort() {
+          aborts++;
+        },
+      }).getWriter();
+      h.client.start(options(), 'file');
+      h.pick();
+      open.resolve(writer);
+      await settle();
+      const { worker, id } = h.active();
+      h.chunk();
+      h.complete();
+      await entered.promise;
+      expect(h.last()).toMatchObject({
+        status: 'running',
+        phase: 'saving',
+        canCancel: false,
+        progress: null,
+        stage: 'Finalizing file — cancellation unavailable',
+      });
+      expect(destination).toEqual(original);
+      const count = h.states.length;
+      h.client.cancel();
+      h.client.cancel();
+      h.client.retry();
+      h.client.start(options());
+      // A completed producer cannot override a pending filesystem commit.
+      worker.emit({ type: 'error', id, message: 'late worker error' });
+      worker.onerror?.({ message: 'late worker crash' } as ErrorEvent);
+      worker.onmessageerror?.({} as MessageEvent);
+      worker.emit({ type: 'complete', id, filename: 'duplicate.zip', manifest });
+      expect(h.states).toHaveLength(count);
+      expect(h.client.busy).toBe(true);
+      expect(h.pickers).toHaveLength(1);
+      expect(h.workers).toHaveLength(1);
+      if (rejectClose) close.reject(new Error('commit failed'));
+      else close.resolve();
+      await writer.closed.catch(() => {});
+      await settle();
+      if (rejectClose) {
+        expect(h.last()).toMatchObject({ status: 'error', message: 'commit failed', bytes: 3 });
+        expect(destination).toEqual(original);
+      } else {
+        expect(h.last()).toMatchObject({
+          status: 'success',
+          receipt: { filename: 'world.zip', bytes: 3, sink: 'file' },
+        });
+        expect(destination).toEqual([1, 2, 3]);
+      }
+      expect(h.states.some((state) => state.status === 'cancelled')).toBe(false);
+      expect(aborts).toBe(0);
+      expect(worker.terminated).toBe(1);
+      expect(h.client.busy).toBe(false);
+      expect(h.downloads).toHaveLength(0);
+    },
+  );
+
+  it('can still cancel a pending final write before the commit starts', async () => {
+    const h = harness();
+    const write = h.holdWrite();
     h.client.start(options(), 'file');
     h.pick();
     await settle();
     h.chunk();
     h.complete();
     await settle();
-    expect(h.last()).toMatchObject({ status: 'running', phase: 'saving' });
+    expect(h.last()).toMatchObject({ status: 'running', canCancel: true });
+    expect(h.calls.close).toBe(0);
     h.client.cancel();
-    close.resolve();
+    write.resolve();
     await settle();
     expect(h.last()?.status).toBe('cancelled');
     expect(h.calls.abort).toBe(1);
-    expect(h.downloads).toHaveLength(0);
+    expect(h.calls.close).toBe(0);
+    expect(h.client.busy).toBe(false);
+  });
+
+  it('disposes silently without attempting to abort an in-flight file commit', async () => {
+    const h = harness();
+    const close = h.holdClose();
+    h.client.start(options(), 'file');
+    h.pick();
+    await settle();
+    h.chunk();
+    h.complete();
+    await settle();
+    expect(h.calls.close).toBe(1);
+    const count = h.states.length;
+    h.client.dispose();
+    close.resolve();
+    await settle();
+    expect(h.states).toHaveLength(count);
+    expect(h.calls.abort).toBe(0);
+    expect(h.workers[0].terminated).toBe(1);
+    expect(h.client.busy).toBe(false);
   });
 
   it.each(['worker', 'post', 'download', 'picker', 'open', 'write', 'close'] as const)(
