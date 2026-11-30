@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { createProject } from '../model/presets';
-import { DEFAULT_VIEW_SETTINGS } from '../model/viewSettings';
+import { DEFAULT_VIEW_SETTINGS, MAX_WATER_LEVEL_METERS, parseViewSettings } from '../model/viewSettings';
 import type { HeightField } from '../model/types';
 import { WaterSurface } from './WaterSurface';
 import { linkedCoastLevel, resolveWaterLevelMeters, WATER_PALETTES, waterHeightRange,
-  waterSceneHeight } from './water';
+  waterSceneHeight, waterSliderRange } from './water';
 
 const field = (heights: number[]): HeightField => ({
   resolution: Math.sqrt(heights.length),
@@ -39,6 +39,46 @@ describe('physical waterline and optional rendering', () => {
     expect(waterSceneHeight(100, project, 2)).toBeCloseTo(
       (100 * 2.6 / project.worldSize) * 2,
     );
+  });
+
+  it.each([
+    { heights: [2, 3, 2, 3], min: 19000, max: 31000 },
+    { heights: [-3, -2, -3, -2], min: -31000, max: -19000 },
+  ])('preserves a signed terrain-relative manual level through restore and rendering ($min)', ({
+    heights, min, max,
+  }) => {
+    const project = { ...createProject('alpine'), worldSize: 100000, heightScale: 10000 };
+    const input = field(heights);
+    const range = waterSliderRange(waterHeightRange(input, project));
+    expect(range).toEqual({ min, max, step: 16.5 });
+    const authored = min + 364 * range.step;
+    expect(Math.abs(authored)).toBeGreaterThan(12000);
+    const settings = parseViewSettings(JSON.parse(JSON.stringify({
+      ...DEFAULT_VIEW_SETTINGS, waterEnabled: true, waterLevelMode: 'manual', waterLevel: authored,
+    })));
+    expect(settings.waterLevel).toBe(authored);
+    expect(resolveWaterLevelMeters(project, settings, input)).toBe(authored);
+
+    const water = new WaterSurface(new THREE.Scene());
+    try {
+      water.update(input, project, settings);
+      expect(water.mesh.position.y).toBeCloseTo(waterSceneHeight(authored, project, 1) + 0.00012);
+      expect(water.mesh.material.uniforms.uSeaRaw.value).toBe(authored / project.heightScale);
+    } finally {
+      water.dispose();
+    }
+  });
+
+  it('keeps flat terrain and extreme relief slider bounds finite and authorable', () => {
+    expect(waterSliderRange({ min: 25000, max: 25000 }))
+      .toEqual({ min: 24990, max: 25010, step: 0.5 });
+    for (const level of [Number.MAX_VALUE, -Number.MAX_VALUE]) {
+      const range = waterSliderRange({ min: level, max: level });
+      expect(range.min).toBeGreaterThanOrEqual(-MAX_WATER_LEVEL_METERS);
+      expect(range.max).toBeLessThanOrEqual(MAX_WATER_LEVEL_METERS);
+      expect(range.min).toBeLessThan(range.max);
+      expect(range.step).toBeGreaterThan(0);
+    }
   });
 
   it('uploads a single bathymetry texture, reuses it on appearance edits, and disposes it', () => {

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { createProject } from '../../src/model/presets';
+import type { TerrainProject } from '../../src/model/types';
 
 test('cinematic water is drawn, adjustable, coastline-linked, persistent, and optional', async ({
   page,
@@ -95,3 +96,70 @@ test('cinematic water is drawn, adjustable, coastline-linked, persistent, and op
   await expect(page.locator('.nh-water-readout')).toHaveCount(0);
   expect(shaderErrors, 'WebGL water shader must compile without errors').toEqual([]);
 });
+
+for (const { name, min, max } of [
+  { name: 'high elevation', min: 20000, max: 30000 },
+  { name: 'negative elevation', min: -30000, max: -20000 },
+]) {
+  test(`manual water survives reload on ${name} Float32 terrain`, async ({ page }) => {
+    test.setTimeout(120_000);
+    // Exactly representable normalized elevations; the fixture goes through the
+    // normal embedded Float32 import and project/session restoration paths.
+    const raw = Buffer.alloc(16);
+    [min, max, min, max].forEach((meters, index) => raw.writeFloatLE(meters, index * 4));
+    const project: TerrainProject = {
+      version: 1, name: `Water ${name}`, presetId: 'custom', seed: 17,
+      resolution: 64, worldSize: 100000, heightScale: 10000,
+      graph: {
+        nodes: [
+          { id: 'survey', kind: 'heightImport', label: 'Survey',
+            params: { gain: 1, offsetMeters: 0, flipY: false }, position: { x: 0, y: 0 },
+            raster: { name: 'survey.raw', width: 2, height: 2, format: 'f32le',
+              data: raw.toString('base64') } },
+          { id: 'out', kind: 'output', label: 'Terrain output', params: {}, position: { x: 300, y: 0 } },
+        ],
+        edges: [{ id: 'survey-out', source: 'survey', sourceHandle: 'height',
+          target: 'out', targetHandle: 'in' }],
+      },
+    };
+
+    await page.goto('/');
+    await page.getByLabel('Import terrain project file', { exact: true }).setInputFiles({
+      name: 'water-survey.nhterrain.json', mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(project)),
+    });
+    const canvas = page.getByRole('img', { name: /^Interactive 3D terrain/ });
+    await expect(page.locator('.nh-viewport')).toHaveAttribute('data-displayed-world-size', '100000', { timeout: 90_000 });
+    await expect(canvas).toHaveAttribute('data-displacement-status', 'ready', { timeout: 90_000 });
+    await page.getByRole('button', { name: 'Toggle water rendering' }).click();
+    await expect(canvas).toHaveAttribute('data-water-status', 'ready');
+    await page.getByRole('button', { name: 'Display settings' }).click();
+    await page.getByRole('button', { name: 'Custom' }).click();
+    const level = page.getByRole('slider', { name: 'Water level' });
+    await expect(level).toHaveAttribute('min', String(min - 1000));
+    await expect(level).toHaveAttribute('max', String(max + 1000));
+    await level.click(); // midpoint: inside the physical terrain, not at a clipped endpoint
+    const authored = Number(await level.inputValue());
+    expect(authored).toBeGreaterThan(min);
+    expect(authored).toBeLessThan(max);
+    expect(Math.abs(authored)).toBeGreaterThan(12000);
+    const readout = `${Math.round(authored).toLocaleString('en-US')} m`;
+    await expect(canvas).toHaveAttribute('data-water-level-meters', authored.toFixed(2));
+    await expect(page.locator('.nh-water-readout')).toContainText(readout);
+    await expect(page.locator('.save-state')).toContainText('Saved locally');
+
+    await page.reload();
+    await page.getByRole('button', { name: 'Restore last session' }).click();
+    await expect(page.locator('.nh-viewport')).toHaveAttribute('data-displayed-world-size', '100000', { timeout: 90_000 });
+    await expect(canvas).toHaveAttribute('data-water-status', 'ready', { timeout: 90_000 });
+    await expect(canvas).toHaveAttribute('data-water-level-meters', authored.toFixed(2));
+    await expect(page.locator('.nh-water-readout')).toContainText(readout);
+    if (!(await level.isVisible())) {
+      await page.getByRole('button', { name: 'Display settings' }).click();
+    }
+    await expect(page.getByRole('button', { name: 'Custom' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(level).toHaveAttribute('min', String(min - 1000));
+    await expect(level).toHaveAttribute('max', String(max + 1000));
+    await expect(level).toHaveValue(String(authored));
+  });
+}

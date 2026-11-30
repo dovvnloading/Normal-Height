@@ -37,6 +37,20 @@ export const DEFAULT_VIEW_SETTINGS: ViewSettings = {
   waterFoam: 0.78,
 };
 
+/**
+ * Manual water is authored in physical metres, not Earth sea-level bounds.
+ * Retain any supported signed elevation (including imported gain/offset).
+ * The safe-integer limit guards metre arithmetic and rendering from absurd
+ * edited storage values; it is not a limit on terrain height samples.
+ */
+export const MAX_WATER_LEVEL_METERS = Number.MAX_SAFE_INTEGER;
+
+export function normalizeWaterLevelMeters(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(-MAX_WATER_LEVEL_METERS, Math.min(MAX_WATER_LEVEL_METERS, value))
+    : DEFAULT_VIEW_SETTINGS.waterLevel;
+}
+
 const ranges: Partial<Record<keyof ViewSettings, [number, number]>> = {
   sunAzimuth: [0, 360],
   sunElevation: [2, 85],
@@ -48,7 +62,6 @@ const ranges: Partial<Record<keyof ViewSettings, [number, number]>> = {
   cloudSpeed: [0, 2],
   cloudShadowStrength: [0, 1],
   groundReach: [3, 8],
-  waterLevel: [-12000, 12000],
   waterWaveHeight: [0, 5],
   waterSpeed: [0, 2],
   waterClarity: [0, 1],
@@ -64,6 +77,7 @@ export function parseViewSettings(value: unknown): ViewSettings {
   const result = { ...DEFAULT_VIEW_SETTINGS };
   if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
   const input = value as Record<string, unknown>;
+  result.waterLevel = normalizeWaterLevelMeters(input.waterLevel);
   if (['pbr', 'alpine', 'clay', 'height'].includes(String(input.material))) {
     result.material = input.material as ViewSettings['material'];
   }
