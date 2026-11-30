@@ -67,6 +67,7 @@ describe('versioned preview settings', () => {
     expect(Object.keys(settings)).toEqual(Object.keys(DEFAULT_VIEW_SETTINGS));
     expect(parseViewSettings(null)).toEqual(DEFAULT_VIEW_SETTINGS);
   });
+
   it.each([0, 504, -12000, 12000, 25006, -24994, 25000.5, -25000.5,
     4_020_000, -4_020_000, MAX_WATER_LEVEL_METERS, -MAX_WATER_LEVEL_METERS,
   ])('round-trips an authored manual level of %s metres without clipping', (waterLevel) => {
@@ -86,8 +87,8 @@ describe('versioned preview settings', () => {
     }
   });
 
-  it.each([NaN, Infinity, -Infinity, '25000', null, undefined, {}, []])(
-    'rejects a non-finite or non-numeric water level (%s)', (waterLevel) => {
+  it.each([NaN, Infinity, -Infinity, '25000', null, undefined, {}, []].map(value => ({ value })))(
+    'rejects a non-finite or non-numeric water level ($value)', ({ value: waterLevel }) => {
       expect(parseViewSettings({ waterLevel }).waterLevel).toBe(DEFAULT_VIEW_SETTINGS.waterLevel);
     },
   );
