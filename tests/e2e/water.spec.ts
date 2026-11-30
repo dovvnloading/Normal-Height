@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { createProject } from '../../src/model/presets';
+import { createNode } from '../../src/model/registry';
 import type { TerrainProject } from '../../src/model/types';
 
 test('cinematic water is drawn, adjustable, coastline-linked, persistent, and optional', async ({
@@ -95,6 +96,81 @@ test('cinematic water is drawn, adjustable, coastline-linked, persistent, and op
   await expect(restored).toHaveAttribute('data-water-status', 'inactive');
   await expect(page.locator('.nh-water-readout')).toHaveCount(0);
   expect(shaderErrors, 'WebGL water shader must compile without errors').toEqual([]);
+});
+
+test('water follows the completed active Coast and preview, not pending or bypassed branches', async ({ page }) => {
+  test.setTimeout(120_000);
+  const project = createProject('volcanic-island');
+  project.resolution = 128;
+  // Constant surveyed terrain has an analytical inland fallback of 200 m.
+  // Coast is on Blend B; bypassing either processor removes its influence.
+  const raw = Buffer.alloc(16);
+  for (let i = 0; i < 4; i++) raw.writeFloatLE(200, i * 4);
+  const survey = createNode('heightImport', { x: 0, y: 100 }, 'survey');
+  survey.label = 'Survey';
+  survey.params = { gain: 1, offsetMeters: 0, flipY: false };
+  survey.raster = { name: 'survey.raw', width: 2, height: 2, format: 'f32le',
+    data: raw.toString('base64') };
+  const coast = project.graph.nodes.find(node => node.id === 'coast')!;
+  const out = project.graph.nodes.find(node => node.id === 'out')!;
+  const blend = createNode('blend', { x: 500, y: 100 }, 'blend');
+  out.position = { x: 750, y: 100 };
+  project.graph = {
+    nodes: [survey, coast, blend, out],
+    edges: [
+      { id: 'survey-coast', source: 'survey', target: 'coast' },
+      { id: 'survey-blend', source: 'survey', target: 'blend', targetHandle: 'a' },
+      { id: 'coast-blend', source: 'coast', target: 'blend', targetHandle: 'b' },
+      { id: 'blend-out', source: 'blend', target: 'out' },
+    ],
+  };
+  await page.goto('/');
+  await page.getByLabel('Import terrain project file', { exact: true }).setInputFiles({
+    name: 'water-active-graph.nhterrain.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(project)),
+  });
+  const canvas = page.getByRole('img', { name: /^Interactive 3D terrain/ });
+  await expect(page.locator('.nh-viewport')).toHaveAttribute('data-displayed-world-size', '4800', { timeout: 90_000 });
+  await expect(canvas).toHaveAttribute('data-displacement-status', 'ready', { timeout: 90_000 });
+  await page.getByRole('button', { name: 'Toggle water rendering' }).click();
+  const assertWater = async (meters: number, extent: string) => {
+    await expect(canvas).toHaveAttribute('data-water-level-meters', meters.toFixed(2), { timeout: 90_000 });
+    await expect(canvas).toHaveAttribute('data-water-extent', extent);
+    await expect(page.locator('.nh-water-readout')).toContainText(`${meters} m`);
+  };
+  await assertWater(504, '3.4');
+
+  // Retain the last completed graph in manual-build mode until a new result.
+  const auto = page.getByRole('checkbox', { name: 'Auto build' });
+  await auto.uncheck();
+  const graph = page.getByRole('region', { name: 'Terrain node graph', exact: true });
+  const enable = page.getByRole('checkbox', { name: 'Node enabled' });
+  const build = async () => {
+    await page.getByRole('button', { name: 'Build terrain', exact: true }).click();
+    await expect(page.locator('.status-bar')).toContainText('Terrain ready', { timeout: 90_000 });
+  };
+  await graph.locator('.react-flow__node[data-id="coast"]').click();
+  await enable.uncheck();
+  await assertWater(504, '3.4');
+  await build();
+  await assertWater(200, '1');
+  await enable.check();
+  await build();
+  await assertWater(504, '3.4');
+
+  await graph.locator('.react-flow__node[data-id="blend"]').click();
+  await enable.uncheck();
+  await build();
+  await assertWater(200, '1');
+
+  // Previewing Coast directly makes it active even though Blend bypasses B.
+  await graph.getByRole('button', { name: 'Preview Grade the coast', exact: true }).click();
+  await assertWater(504, '3.4');
+  await graph.getByRole('button', { name: 'Preview Survey', exact: true }).click();
+  await assertWater(200, '1');
+  await page.getByRole('button', { name: 'Return to Terrain output' }).click();
+  await assertWater(200, '1');
 });
 
 for (const { name, min, max } of [

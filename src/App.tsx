@@ -29,6 +29,7 @@ import { Library } from './components/Library';
 import { Inspector } from './components/Inspector';
 import { NodeGraph } from './components/NodeGraph';
 import { TerrainViewport } from './components/TerrainViewport';
+import { linkedCoastLevel } from './render/water';
 import { ExportDialog } from './components/ExportDialog';
 import { HelpDialog } from './components/HelpDialog';
 import { Modal } from './components/Modal';
@@ -202,6 +203,14 @@ export default function App() {
         }
       : project;
   }, [project, engine.result, engine.completedProject]);
+  // A pending edit or preview selection must not move the waterline on the
+  // last completed field. Resolve against the graph that actually built it.
+  const displayedCoastLevel = useMemo(
+    () => engine.completedProject
+      ? linkedCoastLevel(engine.completedProject, engine.completedPreviewNodeId)
+      : null,
+    [engine.completedProject, engine.completedPreviewNodeId],
+  );
   const selected = project.graph.nodes.find((n) => n.id === selectedId) ?? null;
   const selectedSpline = selected?.kind === 'spline' ? selected : null;
   const output = project.graph.nodes.find((n) => n.kind === 'output');
@@ -1081,6 +1090,7 @@ export default function App() {
                   theme={theme}
                   field={engine.result?.field ?? null}
                   project={displayedProject}
+                  coastLevel={displayedCoastLevel}
                   maskPreview={
                     engine.completedProject?.graph.nodes.some(
                       (node) =>
