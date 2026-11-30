@@ -10,7 +10,7 @@ const destination = resolve(
   process.argv[2] ?? resolve(directory, '../../dist/normal-height-blender.zip'),
 );
 const files = {};
-for (const name of ['__init__.py', 'archive.py']) {
+for (const name of ['__init__.py', 'archive.py', 'normals.py']) {
   files[`normal_height_world/${name}`] = [
     new Uint8Array(await readFile(resolve(directory, 'normal_height_world', name))),
     { mtime: new Date('2026-01-01T00:00:00Z') },

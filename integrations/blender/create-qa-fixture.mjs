@@ -125,6 +125,99 @@ try {
     );
     process.stdout.write(`Verified ${destination}\n`);
   }
+  // Use a supported procedural source, not an imported raster: the World
+  // engine intentionally rejects imported rasters in periodic domains.
+  // Keep moderate physical slopes so this fixture isolates stencil behavior
+  // rather than Blender's custom-normal encoding precision tail.
+  const { STUDIO_DEFAULTS } = await server.ssrLoadModule('/src/model/noiseStudio.ts');
+  const noise = createNode('noise', { x: 0, y: 0 }, 'periodic-noise');
+  noise.params = {
+    ...STUDIO_DEFAULTS,
+    noiseModel: 'v3',
+    kernel: 'perlin',
+    fractal: 'fbm',
+    octaves: 2,
+    scale: 2.3,
+    rotation: 13,
+    seed: 14,
+    sampling: 'point',
+    amplitude: 1.2,
+    offset: -0.2,
+  };
+  const periodicWorld = createWorldDefinition({ worldSize: 100, heightScale: 10 });
+  periodicWorld.domain = {
+    ...periodicWorld.domain,
+    width: 32,
+    depth: 48,
+    cellsX: 32,
+    cellsZ: 24,
+    originX: 0,
+    originZ: 0,
+    datum: 0,
+    boundary: 'periodic',
+  };
+  periodicWorld.globalResolution = 64;
+  const periodicProject = parseProject({
+    ...project,
+    name: 'Blender periodic qualification',
+    // Legacy Terrain scale fields retain their own valid range; the World
+    // domain above is independently authored in physical metres.
+    worldSize: 100,
+    heightScale: 10,
+    world: periodicWorld,
+    graph: {
+      nodes: [noise, target],
+      edges: [
+        {
+          id: 'periodic-noise-output',
+          source: noise.id,
+          target: target.id,
+          sourceHandle: 'height',
+          targetHandle: 'in',
+        },
+      ],
+    },
+  });
+  const periodicInput = resolve(output, 'periodic-world.nhterrain.json');
+  await writeFile(periodicInput, serializeProjectFile(periodicProject));
+  for (const [name, samples, region] of [
+    ['periodic-full', '33x25', []],
+    ['periodic-crop-x', '25x25', ['--region', '4,0,24,24']],
+    ['periodic-crop-z', '33x19', ['--region', '0,3,32,18']],
+  ]) {
+    const destination = resolve(output, `world-${name}.zip`);
+    const result = spawnSync(
+      process.execPath,
+      [
+        resolve(root, 'scripts/nh.mjs'),
+        'build',
+        periodicInput,
+        '--out',
+        destination,
+        '--samples',
+        samples,
+        '--format',
+        'raw32',
+        '--maps',
+        'normalGL',
+        '--tile-intervals',
+        '16',
+        ...region,
+        '--force',
+        '--json',
+      ],
+      { cwd: root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+    );
+    if (result.status !== 0)
+      throw new Error(result.stderr || result.stdout || `CLI build failed: ${name}`);
+    const report = JSON.parse(result.stdout.trim());
+    if (!report.ok) throw new Error(`CLI rejected ${name}: ${result.stdout}`);
+    await writeFile(
+      resolve(output, `build-${name}.json`),
+      JSON.stringify(report, null, 2) + '\n',
+    );
+    process.stdout.write(`Verified ${destination}\n`);
+  }
 } finally {
   await server.close();
 }

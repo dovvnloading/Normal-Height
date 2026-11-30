@@ -10,7 +10,7 @@ Run these commands from the repository after `npm ci`:
 npm run package:blender
 ```
 
-This creates `dist/normal-height-blender.zip`, an installable legacy add-on containing only `normal_height_world/__init__.py` and its bounded archive decoder. In Blender's Preferences, use **Add-ons → Install from Disk**, choose that ZIP, and enable **Normal Height World**. The importer appears under **File → Import → Normal Height World (.zip)**.
+This creates `dist/normal-height-blender.zip`, an installable legacy add-on containing the `normal_height_world` importer, bounded archive decoder, and macro-normal reconstruction module. In Blender's Preferences, use **Add-ons → Install from Disk**, choose that ZIP, and enable **Normal Height World**. The importer appears under **File → Import → Normal Height World (.zip)**.
 
 Export a World archive from the application or the CLI. A representative delivery command is:
 
@@ -44,7 +44,7 @@ Genesis-enabled archives may also contain `hardness`, `lithology`, `uplift`, `in
 
 Each sample maps to the corresponding exported pixel center, including both duplicated tile endpoints. V points north and correctly flips the top-first image-row convention into Blender UV coordinates. Textures use linear interpolation and extend at tile boundaries. RGB channels stay separate from coverage/alpha semantics; no splat alpha is treated as transparency.
 
-The bridge computes physical height gradients once over the complete admitted export region, then assigns those normals to the tile meshes. Internal tile boundaries therefore use the same neighbors instead of clamped per-tile derivatives. Blender encodes custom corner normals internally; qualification measures the resulting angular error rather than claiming bit-identical stored normal vectors.
+The bridge computes physical height gradients once over the complete admitted export region, then assigns those normals to the tile meshes. Internal tile boundaries therefore use the same neighbors instead of clamped per-tile derivatives. For a periodic World, an axis spanning the complete authored domain wraps the centered derivative across its duplicated endpoints. A partial crop uses one-sided derivatives on each incomplete axis, even if its edge touches the World boundary; the archive contains no outside height samples for that crop. It therefore cannot in general reproduce the exporter's halo-based macro normals on those edges. Blender encodes custom corner normals internally; qualification measures the resulting angular error rather than claiming bit-identical stored normal vectors.
 
 The [World Genesis qualification](WORLD_GENESIS_QUALIFICATION.md#the-actual-1024-square-alpine-asset)
 also measures a complete 64-tile, 1024-square Alpine asset. Its decoded normals
@@ -105,6 +105,8 @@ NH_BLENDER_PATH=/path/to/blender npm run test:blender -- /path/to/evidence
 ```
 
 The runner builds an asymmetric 960 × 640 m source with a 33 × 25 sample lattice and nonzero east/south/elevation origins, then applies nonzero Genesis uplift and incision. It includes all six Genesis fields with PBR maps. The actual CLI creates and verifies four tiles, including partial southern tiles, in all three height formats. The installed Blender imports each archive and measures coordinates, height values, cross-tile borders, custom normals, UV registration, texture pixels, color spaces, and material connections.
+
+The suite also checks analytical periodic normals and real RAW32 periodic World imports, including rectangular sample spacing, both complete axes, and separate X/Z partial crops. It compares pre-encoding normals and decoded Blender corner normals against an independent stencil, and reports the opposite-border angular differences. The analytical checks can also run without Blender using `python integrations/blender/normal_checks.py` with NumPy installed.
 
 The suite also exercises all five PNG row filters, decompression/entry/vertex budgets, inconsistent origins, missing tiles, changed shared heights with valid CRCs, invalid lithology IDs and UInt8 dimensions, incorrect Genesis units, unsafe member paths, corrupt DEFLATE, post-allocation rollback, and a large elevation datum that must be rebased. It saves a `.blend`, makes the original World ZIP files unavailable, opens that `.blend` in a **second Blender process**, verifies packed pixels and geometry against recorded SHA-256 signatures, and renders again.
 
