@@ -125,6 +125,79 @@ try {
     );
     process.stdout.write(`Verified ${destination}\n`);
   }
+  // Real periodic CLI exports, with unequal physical sample spacing and a
+  // partial crop along X. A cosine component makes one-sided seam derivatives
+  // disagree, while the sine component exercises nonzero wrapped derivatives.
+  for (let z = 0; z < height; z++)
+    for (let x = 0; x < width; x++) {
+      const theta = (2 * Math.PI * (x % (width - 1))) / (width - 1);
+      const phi = (2 * Math.PI * (z % (height - 1))) / (height - 1);
+      const elevation = 10 + 1.6 * Math.cos(theta) + 0.8 * Math.sin(phi) + 1.2 * Math.cos(phi);
+      data.setFloat32((z * width + x) * 4, elevation, true);
+    }
+  const periodicWorld = createWorldDefinition(project);
+  periodicWorld.domain = {
+    ...periodicWorld.domain,
+    width: 32,
+    depth: 48,
+    cellsX: 32,
+    cellsZ: 24,
+    originX: 0,
+    originZ: 0,
+    datum: 0,
+    boundary: 'periodic',
+  };
+  periodicWorld.globalResolution = 64;
+  const periodicProject = parseProject({
+    ...project,
+    name: 'Blender periodic qualification',
+    world: periodicWorld,
+    graph: {
+      ...project.graph,
+      nodes: project.graph.nodes.map((node) =>
+        node.id === source.id
+          ? { ...node, raster: { ...source.raster, data: encodeSamples(bytes) } }
+          : node,
+      ),
+    },
+  });
+  const periodicInput = resolve(output, 'periodic-world.nhterrain.json');
+  await writeFile(periodicInput, serializeProjectFile(periodicProject));
+  for (const [name, samples, region] of [
+    ['periodic-full', '33x25', []],
+    ['periodic-crop-x', '25x25', ['--region', '4,0,24,24']],
+    ['periodic-crop-z', '33x19', ['--region', '0,3,32,18']],
+  ]) {
+    const destination = resolve(output, `world-${name}.zip`);
+    const result = spawnSync(
+      process.execPath,
+      [
+        resolve(root, 'scripts/nh.mjs'),
+        'build',
+        periodicInput,
+        '--out',
+        destination,
+        '--samples',
+        samples,
+        '--format',
+        'raw32',
+        '--maps',
+        'normalGL',
+        '--tile-intervals',
+        '16',
+        ...region,
+        '--force',
+        '--json',
+      ],
+      { cwd: root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+    );
+    if (result.status !== 0)
+      throw new Error(result.stderr || result.stdout || `CLI build failed: ${name}`);
+    const report = JSON.parse(result.stdout.trim());
+    if (!report.ok) throw new Error(`CLI rejected ${name}: ${result.stdout}`);
+    await writeFile(resolve(output, `build-${name}.json`), JSON.stringify(report, null, 2) + '\n');
+    process.stdout.write(`Verified ${destination}\n`);
+  }
 } finally {
   await server.close();
 }

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import normal_height_world as bridge
 from normal_height_world.archive import WorldArchive, WorldImportError, decode_png
 from decoder_checks import run_decoder_checks
+from normal_checks import reference_normals, run_normal_checks
 
 
 def arguments():
@@ -277,6 +278,94 @@ def check_large_datum(directory):
     return {"unrebasedRejected": True, "physicalOffsetMeters": expected_offset, "maxRebasedHeightErrorMeters": error}
 
 
+def check_periodic_import(directory):
+    """Exercise the real CLI -> decoder -> mesh path, including decoded normals."""
+    reports = {}
+    for name, wrap_x, wrap_z in (
+        ("periodic-full", True, True),
+        ("periodic-crop-x", False, True),
+        ("periodic-crop-z", True, False),
+    ):
+        before = scene_state()
+        result = bridge.import_world(directory / f"world-{name}.zip")
+        owned = bridge._OwnedData()
+        owned.collections = [result.collection]
+        owned.objects = list(result.objects)
+        owned.meshes = [obj.data for obj in result.objects]
+        owned.materials = [obj.data.materials[0] for obj in result.objects]
+        owned.texts = [bpy.data.texts[result.collection[key]] for key in ("nh_manifest_text", "nh_project_text")]
+        try:
+            archive = result.archive
+            heights = archive.heights
+            nz, nx = heights.shape
+            dx, dz = archive.manifest["dimensions"]["sampleSpacingMeters"]
+            assert archive.manifest["world"]["domain"]["boundary"] == "periodic"
+            assert len(result.objects) > 1
+            expected = reference_normals(heights, dx, dz, wrap_x, wrap_z)
+            actual = bridge.terrain_normals(heights, archive.manifest)
+            np.testing.assert_allclose(actual, expected, atol=1e-7, rtol=0)
+            if wrap_x:
+                np.testing.assert_array_equal(heights[:, 0], heights[:, -1])
+                np.testing.assert_array_equal(actual[:, 0], actual[:, -1])
+            else:
+                assert np.max(np.linalg.norm(expected[:, 0] - expected[:, -1], axis=-1)) > 0.01
+            if wrap_z:
+                np.testing.assert_array_equal(heights[0], heights[-1])
+                np.testing.assert_array_equal(actual[0], actual[-1])
+            else:
+                assert np.max(np.linalg.norm(expected[0] - expected[-1], axis=-1)) > 0.01
+            decoded = {}
+            max_angle = 0.0
+            for obj, tile in zip(result.objects, archive.tiles):
+                width, height = tile.samples
+                x0, z0 = tile.offset
+                loops = np.empty(len(obj.data.loops), dtype=np.int32)
+                obj.data.loops.foreach_get("vertex_index", loops)
+                vectors = np.empty(len(loops) * 3, dtype=np.float32)
+                obj.data.corner_normals.foreach_get("vector", vectors)
+                unit = vectors.reshape(-1, 3).astype(np.float64)
+                unit /= np.linalg.norm(unit, axis=1, keepdims=True)
+                target = expected[z0 + loops // width, x0 + loops % width]
+                angles = np.degrees(np.arccos(np.clip(np.sum(unit * target, axis=1), -1, 1)))
+                max_angle = max(max_angle, float(np.max(angles)))
+                for vertex, normal in zip(loops, unit):
+                    key = (z0 + int(vertex) // width, x0 + int(vertex) % width)
+                    decoded.setdefault(key, []).append(normal)
+                # The exported macro normal map must not be applied twice.
+                assert not obj.data.materials[0].node_tree.nodes.get("Principled BSDF").inputs["Normal"].is_linked
+            assert max_angle < 0.06, (name, max_angle)
+            assert len(decoded) == nx * nz
+
+            def seam_angle(first, last):
+                dots = np.array(decoded[first]) @ np.array(decoded[last]).T
+                return float(np.max(np.degrees(np.arccos(np.clip(dots, -1, 1)))))
+
+            # Two independently quantized loop normals may each be off by
+            # up to 0.06 degrees. Bound their separation by the triangle
+            # inequality; do not weaken the per-loop qualification above.
+            border_angles = []
+            if wrap_x:
+                border_angles.extend(seam_angle((z, 0), (z, nx - 1)) for z in range(nz))
+            if wrap_z:
+                border_angles.extend(seam_angle((0, x), (nz - 1, x)) for x in range(nx))
+            shared_angles = [seam_angle(key, key) for key, vectors in decoded.items() if len(vectors) > 1]
+            max_border = max(border_angles)
+            max_shared = max(shared_angles)
+            assert max_border < 0.12, (name, max_border)
+            assert max_shared < 0.12, (name, max_shared)
+            reports[name] = {
+                "wrappedAxes": [axis for axis, wrap in (("X", wrap_x), ("Z", wrap_z)) if wrap],
+                "samples": [nx, nz],
+                "maxDecodedNormalAngleDegrees": max_angle,
+                "maxPeriodicBorderAngleDegrees": max_border,
+                "maxSharedSampleAngleDegrees": max_shared,
+            }
+        finally:
+            owned.rollback()
+        assert scene_state() == before
+    return reports
+
+
 def render_scene(directory):
     scene = bpy.context.scene
     for obj in scene.objects:
@@ -363,6 +452,8 @@ def main():
             result.collection.hide_viewport = True
     report["failureChecks"] = assert_rollback(directory)
     report["largeDatum"] = check_large_datum(directory)
+    report["periodicMath"] = run_normal_checks()
+    report["periodicImports"] = check_periodic_import(directory)
     render_scene(directory)
     bpy.ops.wm.save_as_mainfile(filepath=str(directory / "qualified-world.blend"))
     (directory / "qualification-initial.json").write_text(json.dumps(report, indent=2) + "\n")

@@ -27,6 +27,7 @@ from bpy_extras.io_utils import ImportHelper
 import numpy as np
 
 from .archive import MAX_EXPANDED_BYTES, MAX_VERTICES, WorldArchive, WorldImportError
+from .normals import terrain_normals
 
 
 @dataclass
@@ -205,10 +206,7 @@ def import_world(filepath, *, context=None, max_vertices=MAX_VERTICES,
         raise WorldImportError("The elevation datum would lose vertical precision in Blender. Enable Rebase origin; the exact physical elevation offset will be retained as metadata.")
     # Heightfield rows point south; Blender Y points north. Compute each normal
     # once on the canonical lattice before slicing it into independently editable tiles.
-    south_slope, east_slope = np.gradient(archive.heights, dz, dx, edge_order=1)
-    normals = np.stack((-east_slope, south_slope, np.ones_like(east_slope)), axis=-1)
-    normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
-    normals = normals.astype(np.float32)
+    normals = terrain_normals(archive.heights, archive.manifest)
     label = str(archive.project.get("name", "World"))[:100]
     safe_label = re.sub(r"[^\w .-]", "_", label) or "World"
     owned = _OwnedData()
