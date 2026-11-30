@@ -23,64 +23,78 @@ export function useTerrainEngine(
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState('Preparing terrain');
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{
+    signature: string;
+    previewNodeId: string | undefined;
+    message: string;
+  } | null>(null);
   const [completedSignature, setCompletedSignature] = useState('');
   const clientRef = useRef<TerrainComputeClient | null>(null);
   if (!clientRef.current) clientRef.current = new TerrainComputeClient(createTerrainWorker);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const projectRef = useRef(project);
-  projectRef.current = project;
-  const previewRef = useRef(previewNodeId);
-  previewRef.current = previewNodeId;
-  const enabledRef = useRef(enabled);
-  enabledRef.current = enabled;
   const first = useRef(true);
   const previousPreview = useRef(previewNodeId);
-  const completedSignatureRef = useRef('');
+  const completed = useRef<{ signature: string; previewNodeId: string | undefined } | null>(
+    null,
+  );
   const signature = useMemo(
     () => evaluationSignature(project, previewNodeId),
     [project, previewNodeId],
   );
+  const latest = useRef({ project, previewNodeId, signature, enabled });
+  latest.current = { project, previewNodeId, signature, enabled };
+  // Never display a failure belonging to an obsolete graph or preview target,
+  // even in the render before the scheduling effect runs.
+  const error =
+    failure?.signature === signature && failure.previewNodeId === previewNodeId
+      ? failure.message
+      : null;
   const build = useCallback(() => {
     if (timerRef.current !== null) clearTimeout(timerRef.current);
     timerRef.current = null;
-    if (!enabledRef.current) return;
-    const snapshot = projectRef.current;
-    const preview = previewRef.current;
-    const key = evaluationSignature(snapshot, preview);
+    const { project: snapshot, previewNodeId: preview, signature: key } = latest.current;
+    if (!latest.current.enabled) return;
+    // The compute client guards request epochs; the hook additionally guards
+    // semantic identity while edits are debounced or automatic builds are off.
+    const publishable = () =>
+      latest.current.enabled &&
+      latest.current.signature === key &&
+      latest.current.previewNodeId === preview;
+    const finish = () => {
+      if (!latest.current.enabled) return false;
+      setBusy(false);
+      if (publishable()) return true;
+      setProgress(0);
+      setStage('Settings changed — build again');
+      return false;
+    };
     first.current = false;
     previousPreview.current = preview;
     setBusy(true);
     setProgress(0);
     setStage('Building terrain');
-    setError(null);
+    setFailure(null);
     clientRef.current!.generate(snapshot, preview, {
       progress: (value, label) => {
-        if (!enabledRef.current) return;
+        if (!publishable()) return;
         setProgress(value);
         setStage(label);
       },
       result: (next) => {
-        if (!enabledRef.current) return;
-        setBusy(false);
-        // A project edit can arrive during the automatic-build debounce. The
-        // old computation may populate the cache but cannot publish stale UI.
-        if (key !== evaluationSignature(projectRef.current, previewRef.current)) {
-          setStage('Settings changed — build again');
-          return;
-        }
+        // Obsolete computations may populate the worker's cache, but cannot
+        // replace the last successful field or publish stale UI.
+        if (!finish()) return;
         setResult(next);
         setCompletedProject(snapshot);
         setCompletedPreviewNodeId(preview);
         setCompletedSignature(key);
-        completedSignatureRef.current = key;
+        completed.current = { signature: key, previewNodeId: preview };
         setProgress(1);
         setStage('Terrain ready');
       },
       error: (message) => {
-        if (!enabledRef.current) return;
-        setError(message);
-        setBusy(false);
+        if (!finish()) return;
+        setFailure({ signature: key, previewNodeId: preview, message });
         setStage('Graph needs attention');
       },
     });
@@ -95,11 +109,25 @@ export function useTerrainEngine(
       return;
     }
     const changedPreview = previousPreview.current !== previewNodeId;
-    // Keep the last requested target while hidden, so returning to Terrain can
-    // honor an explicit graph preview selected from the World workspace.
-    if (!first.current && completedSignatureRef.current === signature && !changedPreview) {
+    // Retire failures after a semantic edit so a later Undo/Redo cannot
+    // resurrect an old diagnostic without a new failed build.
+    setFailure((previous) =>
+      previous &&
+      (previous.signature !== signature || previous.previewNodeId !== previewNodeId)
+        ? null
+        : previous,
+    );
+    // Reuse the completed field only for its own graph and preview target,
+    // including when the last attempted build targeted a different node.
+    if (
+      completed.current?.signature === signature &&
+      completed.current.previewNodeId === previewNodeId
+    ) {
       clientRef.current?.cancel();
+      previousPreview.current = previewNodeId;
+      setFailure(null);
       setBusy(false);
+      setProgress(1);
       setStage('Terrain ready');
       return;
     }
