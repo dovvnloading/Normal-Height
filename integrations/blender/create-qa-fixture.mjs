@@ -144,7 +144,7 @@ try {
     amplitude: 1.2,
     offset: -0.2,
   };
-  const periodicWorld = createWorldDefinition({ worldSize: 32, heightScale: 8 });
+  const periodicWorld = createWorldDefinition({ worldSize: 100, heightScale: 10 });
   periodicWorld.domain = {
     ...periodicWorld.domain,
     width: 32,
@@ -160,8 +160,10 @@ try {
   const periodicProject = parseProject({
     ...project,
     name: 'Blender periodic qualification',
-    worldSize: 32,
-    heightScale: 8,
+    // Legacy Terrain scale fields retain their own valid range; the World
+    // domain above is independently authored in physical metres.
+    worldSize: 100,
+    heightScale: 10,
     world: periodicWorld,
     graph: {
       nodes: [noise, target],
