@@ -374,7 +374,7 @@ export function WorldExportPanel({
           state.total !== undefined
             ? `${number(state.completed!, 0)} / ${number(state.total, 0)} tiles · ${bytesLabel(state.bytes)}`
             : state.filename,
-        cancel,
+        cancel: state.canCancel ? cancel : undefined,
       });
     else
       publish({
@@ -517,7 +517,12 @@ export function WorldExportPanel({
             <p className="we-export-caption">
               This job uses the settings captured at launch. You can keep exploring while it runs.
             </p>
-            <button type="button" className="we-export-button secondary" onClick={cancel}>
+            <button
+              type="button"
+              className="we-export-button secondary"
+              disabled={!state.canCancel}
+              onClick={cancel}
+            >
               <X size={14} />
               Cancel export
             </button>

@@ -28,6 +28,7 @@ interface FileSinkProbe {
   choose(): void;
   open(): void;
   releaseWrite(): void;
+  releaseClose(): void;
   rejectPicker(): void;
   archive(): Promise<string>;
 }
@@ -56,6 +57,7 @@ test.beforeEach(async ({ page }) => {
       choose: () => choose?.(),
       open: () => open?.(),
       releaseWrite: () => releaseWrite?.(),
+      releaseClose: () => {},
       rejectPicker: () => rejectPicker?.(),
       archive: () =>
         new Promise<string>((resolve, reject) => {
@@ -385,6 +387,111 @@ test('the production export worker waits for file writes and closes a valid RAW 
   await page.screenshot({ path: info.outputPath('world-export-receipt.png') });
   expect(errors).toEqual([]);
 });
+
+// Exercise a real browser filesystem replacement while controlling the native
+// picker and the timing of the final close. OPFS avoids an OS picker dependency.
+for (const failClose of [false, true]) {
+  test(`final file commit is non-cancellable and reports its outcome (failure=${failClose})`, async ({
+    page,
+  }) => {
+    const dialog = await openExport(page);
+    await page.evaluate(async (fail) => {
+      const probe = (window as ProbeWindow).__worldFileSink;
+      const root = await navigator.storage.getDirectory();
+      const handle = await root.getFileHandle('existing-world.zip', { create: true });
+      const initial = await handle.createWritable();
+      await initial.write('existing world package');
+      await initial.close();
+      const gate = new Promise<void>((resolve) => {
+        probe.releaseClose = resolve;
+      });
+      probe.archive = async () => {
+        const file = await handle.getFile();
+        return new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result).split(',')[1]);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+      };
+      Object.defineProperty(window, 'showSaveFilePicker', {
+        configurable: true,
+        value: async () => {
+          probe.pickerCalls++;
+          return {
+            async createWritable() {
+              probe.openCalls++;
+              const writer = await handle.createWritable();
+              return {
+                async write(bytes: ArrayBuffer) {
+                  probe.writeCalls++;
+                  await writer.write(bytes);
+                },
+                async close() {
+                  probe.closeCalls++;
+                  await gate;
+                  if (fail) throw new Error('Injected file commit failure');
+                  await writer.close();
+                },
+                async abort() {
+                  probe.abortCalls++;
+                  await writer.abort();
+                },
+              };
+            },
+          };
+        },
+      });
+    }, failClose);
+    const save = dialog.getByRole('button', { name: 'Save directly to file', exact: true });
+    await save.click();
+    await expect
+      .poll(() => page.evaluate(() => (window as ProbeWindow).__worldFileSink.closeCalls))
+      .toBe(1);
+    const cancel = dialog.getByRole('button', { name: 'Cancel export', exact: true });
+    const backgroundCancel = dialog.getByRole('button', {
+      name: 'Cancel background world export',
+      exact: true,
+    });
+    await expect(cancel).toBeDisabled();
+    await expect(backgroundCancel).toBeDisabled();
+    await expect(dialog.locator('.we-export-job-stage')).toHaveText(
+      'Finalizing file — cancellation unavailable',
+    );
+    await expect(save).toBeDisabled();
+    await cancel.evaluate((button: HTMLButtonElement) => button.click());
+    await backgroundCancel.evaluate((button: HTMLButtonElement) => button.click());
+    expect(await page.evaluate(() => (window as ProbeWindow).__worldFileSink.abortCalls)).toBe(0);
+    const original = await page.evaluate(() => (window as ProbeWindow).__worldFileSink.archive());
+    expect(Buffer.from(original, 'base64').toString()).toBe('existing world package');
+    await page.evaluate(() => (window as ProbeWindow).__worldFileSink.releaseClose());
+    if (failClose) {
+      await expect(
+        dialog.getByRole('alert').filter({ hasText: 'Injected file commit failure' }),
+      ).toBeVisible();
+      await expect
+        .poll(() => page.evaluate(() => (window as ProbeWindow).__worldFileSink.abortCalls))
+        .toBe(1);
+      await expect(dialog.getByRole('region', { name: 'Last completed world export' })).toHaveCount(
+        0,
+      );
+      const retained = await page.evaluate(() => (window as ProbeWindow).__worldFileSink.archive());
+      expect(retained).toBe(original);
+    } else {
+      await expect(dialog.getByRole('region', { name: 'Last completed world export' })).toContainText(
+        'World package saved',
+      );
+      const committed = await page.evaluate(() => (window as ProbeWindow).__worldFileSink.archive());
+      const files = unzipSync(Buffer.from(committed, 'base64'));
+      const manifest = JSON.parse(strFromU8(files['manifest.json'])) as WorldExportManifest;
+      expect(manifest.dimensions.samples).toEqual([512, 512]);
+      expect(manifest.encoding.heightFormat).toBe('raw32');
+      expect(await page.evaluate(() => (window as ProbeWindow).__worldFileSink.abortCalls)).toBe(0);
+    }
+    await expect(dialog.getByText('Export cancelled. Your world is unchanged.')).toHaveCount(0);
+    await expect(save).toBeEnabled();
+  });
+}
 
 test('a failed writable is aborted and the captured package can be retried', async ({ page }) => {
   const workspace = await openExport(page);

@@ -1206,6 +1206,7 @@ export function WorldStudio({
                 type="button"
                 className="we-text-button"
                 aria-label="Cancel background world export"
+                disabled={!activity.cancel}
                 onClick={activity.cancel}
               >
                 Cancel export
