@@ -9,6 +9,9 @@ export interface HeightRaster {
   readonly data: string;
 }
 
+/** World RAW32 files contain headerless, little-endian Float32 elevation samples. */
+export const FLOAT32_LE_RAW_EXTENSION = 'f32.raw';
+
 export const MAX_RASTER_SIDE = 2048;
 export const MAX_PROJECT_RASTER_BYTES = 16 * 1024 * 1024;
 export const MAX_PROJECT_FILE_BYTES = 32 * 1024 * 1024;

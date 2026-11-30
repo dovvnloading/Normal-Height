@@ -240,3 +240,56 @@ test('confirms RAW layout, preserves the active source on cancellation or failur
     name: 'rectangular.raw', width: 3, height: 2, format: 'f32le', data: littleEndian.toString('base64'),
   });
 });
+
+test('World Float32 RAW tiles require the original rectangular dimensions and retain signed samples', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.auto-build input').uncheck();
+  await page.getByRole('button', { name: '2D map', exact: true }).click();
+  const project: TerrainProject = {
+    version: 1, name: 'World RAW32 tile', presetId: 'custom', seed: 17,
+    resolution: 64, worldSize: 1000, heightScale: 100,
+    graph: {
+      nodes: [
+        { id: 'survey', kind: 'heightImport', label: 'Survey', params: { gain: 1, offsetMeters: 0, flipY: false }, position: { x: 0, y: 0 } },
+        { id: 'out', kind: 'output', label: 'Terrain output', params: {}, position: { x: 300, y: 0 } },
+      ],
+      edges: [{ id: 'survey-out', source: 'survey', sourceHandle: 'height', target: 'out', targetHandle: 'in' }],
+    },
+  };
+  await page.getByLabel('Import terrain project file', { exact: true }).setInputFiles({
+    name: 'world-tile.nhterrain.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)),
+  });
+  const region = page.getByRole('region', { name: 'Heightmap source file' });
+  const raw = Buffer.alloc(32 * 64 * 4);
+  for (let z = 0; z < 64; z++)
+    for (let x = 0; x < 32; x++)
+      raw.writeFloatLE(-100.25 + 4 * x + z, (z * 32 + x) * 4);
+  await region.getByLabel('Import heightmap file', { exact: true }).setInputFiles({
+    name: 'height_x0_y0.f32.raw', mimeType: 'application/octet-stream', buffer: raw,
+  });
+  const width = region.getByLabel('Grid width');
+  const height = region.getByLabel('Grid height');
+  const submit = region.getByRole('button', { name: 'Import RAW grid' });
+  await expect(region.getByLabel('Sample type')).toHaveValue('float32');
+  await expect(region.getByLabel('Byte order')).toHaveValue('little');
+  await expect(width).toHaveValue('');
+  await expect(height).toHaveValue('');
+  await expect(submit).toBeDisabled();
+  await expect(region.locator('.height-import-validation')).toContainText('Enter the original grid width and height');
+
+  await width.fill('64');
+  await height.fill('64');
+  await expect(submit).toBeDisabled();
+  await width.fill('32');
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  await expect(region.locator('.height-import-current')).toContainText('Float32 meters');
+  await expect(region.locator('.spline-editor-heading')).toContainText('32 × 64');
+
+  const saving = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save project', exact: true }).click();
+  const saved = JSON.parse((await downloadBytes(page, await saving)).toString('utf8')) as TerrainProject;
+  expect(saved.graph.nodes.find((node) => node.id === 'survey')?.raster).toEqual({
+    name: 'height_x0_y0.f32.raw', width: 32, height: 64, format: 'f32le', data: raw.toString('base64'),
+  });
+});
