@@ -469,6 +469,10 @@ function GraphCanvas(props: NodeGraphProps) {
   } = useReactFlow<EditorNode, Edge>();
   const [nodes, setNodes, onNodesChange] = useNodesState<EditorNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  // React Flow updates its controlled canvas during drags/resizes. A rejected
+  // edit leaves graph identity unchanged, so explicitly restore model geometry.
+  const [syncRevision, setSyncRevision] = useState(0);
+  const resyncGraph = useCallback(() => setSyncRevision((value) => value + 1), []);
 
   const preview = useCallback((id: string) => latest.current.onPreview(id), []);
   const bypass = useCallback((id: string) => {
@@ -500,24 +504,27 @@ function GraphCanvas(props: NodeGraphProps) {
     (id: string, bounds: { x: number; y: number; width: number; height: number }) => {
       const current = latest.current.graph;
       const positions = new Map(getNodes().map((node) => [node.id, node.position]));
-      latest.current.onChange(
-        {
-          ...current,
-          nodes: current.nodes.map((node) =>
-            node.id === id
-              ? {
-                  ...node,
-                  position: { x: bounds.x, y: bounds.y },
-                  width: bounds.width,
-                  height: bounds.height,
-                }
-              : { ...node, position: positions.get(node.id) ?? node.position },
-          ),
-        },
-        true,
-      );
+      if (
+        !latest.current.onChange(
+          {
+            ...current,
+            nodes: current.nodes.map((node) =>
+              node.id === id
+                ? {
+                    ...node,
+                    position: { x: bounds.x, y: bounds.y },
+                    width: bounds.width,
+                    height: bounds.height,
+                  }
+                : { ...node, position: positions.get(node.id) ?? node.position },
+            ),
+          },
+          true,
+        )
+      )
+        resyncGraph();
     },
-    [getNodes],
+    [getNodes, resyncGraph],
   );
 
   useEffect(() => {
@@ -609,6 +616,7 @@ function GraphCanvas(props: NodeGraphProps) {
     bypass,
     editText,
     resize,
+    syncRevision,
   ]);
 
   useEffect(() => {
@@ -666,8 +674,9 @@ function GraphCanvas(props: NodeGraphProps) {
         node.width !== nextNodes[index].width ||
         node.height !== nextNodes[index].height,
     );
-    if (changed) latest.current.onChange({ ...current, nodes: nextNodes }, true);
-  }, [getNodes]);
+    if (changed && !latest.current.onChange({ ...current, nodes: nextNodes }, true))
+      resyncGraph();
+  }, [getNodes, resyncGraph]);
 
   const connect = useCallback((connection: Connection, replacingId?: string) => {
     const current = latest.current.graph;
@@ -717,22 +726,26 @@ function GraphCanvas(props: NodeGraphProps) {
       const current = latest.current.graph;
       const nodeIds = new Set(deletedNodes.map((node) => node.id));
       const edgeIds = new Set(deletedEdges.map((edge) => edge.id));
-      latest.current.onChange(
-        {
-          nodes: current.nodes
-            .filter((node) => !nodeIds.has(node.id))
-            .map((node) =>
-              node.parentId && nodeIds.has(node.parentId)
-                ? { ...node, parentId: undefined, position: absolutePosition(node, current) }
-                : node,
+      if (!nodeIds.size && !edgeIds.size) return;
+      if (
+        !latest.current.onChange(
+          {
+            nodes: current.nodes
+              .filter((node) => !nodeIds.has(node.id))
+              .map((node) =>
+                node.parentId && nodeIds.has(node.parentId)
+                  ? { ...node, parentId: undefined, position: absolutePosition(node, current) }
+                  : node,
+              ),
+            edges: current.edges.filter(
+              (edge) =>
+                !edgeIds.has(edge.id) && !nodeIds.has(edge.source) && !nodeIds.has(edge.target),
             ),
-          edges: current.edges.filter(
-            (edge) =>
-              !edgeIds.has(edge.id) && !nodeIds.has(edge.source) && !nodeIds.has(edge.target),
-          ),
-        },
-        true,
-      );
+          },
+          true,
+        )
+      )
+        return;
       if (latest.current.selectedId && nodeIds.has(latest.current.selectedId))
         latest.current.onSelect(null);
     },
@@ -752,10 +765,13 @@ function GraphCanvas(props: NodeGraphProps) {
         })
       : { x: 100, y: 100 };
     const note = createNode('note', position, uid('note'));
-    latest.current.onChange(
-      { ...latest.current.graph, nodes: [...latest.current.graph.nodes, note] },
-      true,
-    );
+    if (
+      !latest.current.onChange(
+        { ...latest.current.graph, nodes: [...latest.current.graph.nodes, note] },
+        true,
+      )
+    )
+      return;
     latest.current.onSelect(note.id);
   };
 
@@ -766,26 +782,29 @@ function GraphCanvas(props: NodeGraphProps) {
   const groupSelection = () => {
     const current = latest.current.graph;
     if (selectedGroup) {
-      latest.current.onChange(
-        {
-          ...current,
-          nodes: current.nodes
-            .filter((node) => node.id !== selectedGroup.id)
-            .map((node) =>
-              node.parentId === selectedGroup.id
-                ? {
-                    ...node,
-                    parentId: selectedGroup.parentId,
-                    position: {
-                      x: node.position.x + selectedGroup.position.x,
-                      y: node.position.y + selectedGroup.position.y,
-                    },
-                  }
-                : node,
-            ),
-        },
-        true,
-      );
+      if (
+        !latest.current.onChange(
+          {
+            ...current,
+            nodes: current.nodes
+              .filter((node) => node.id !== selectedGroup.id)
+              .map((node) =>
+                node.parentId === selectedGroup.id
+                  ? {
+                      ...node,
+                      parentId: selectedGroup.parentId,
+                      position: {
+                        x: node.position.x + selectedGroup.position.x,
+                        y: node.position.y + selectedGroup.position.y,
+                      },
+                    }
+                  : node,
+              ),
+          },
+          true,
+        )
+      )
+        return;
       latest.current.onSelect(null);
       return;
     }
@@ -818,24 +837,27 @@ function GraphCanvas(props: NodeGraphProps) {
       height: bottom - top,
     };
     const ids = new Set(members.map((node) => node.id));
-    latest.current.onChange(
-      {
-        ...current,
-        nodes: [
-          group,
-          ...current.nodes.map((node) =>
-            ids.has(node.id)
-              ? {
-                  ...node,
-                  parentId: group.id,
-                  position: { x: node.position.x - left, y: node.position.y - top },
-                }
-              : node,
-          ),
-        ],
-      },
-      true,
-    );
+    if (
+      !latest.current.onChange(
+        {
+          ...current,
+          nodes: [
+            group,
+            ...current.nodes.map((node) =>
+              ids.has(node.id)
+                ? {
+                    ...node,
+                    parentId: group.id,
+                    position: { x: node.position.x - left, y: node.position.y - top },
+                  }
+                : node,
+            ),
+          ],
+        },
+        true,
+      )
+    )
+      return;
     selected.current = new Set([group.id]);
     latest.current.onSelect(group.id);
   };
@@ -872,23 +894,26 @@ function GraphCanvas(props: NodeGraphProps) {
       props.onError((error as Error).message);
       return;
     }
-    latest.current.onChange(
-      {
-        nodes: nextNodes,
-        edges: [
-          ...current.edges,
-          ...current.edges
-            .filter((edge) => ids.has(edge.target))
-            .map((edge) => ({
-              ...edge,
-              id: uid('edge'),
-              source: newIds.get(edge.source) ?? edge.source,
-              target: newIds.get(edge.target)!,
-            })),
-        ],
-      },
-      true,
-    );
+    if (
+      !latest.current.onChange(
+        {
+          nodes: nextNodes,
+          edges: [
+            ...current.edges,
+            ...current.edges
+              .filter((edge) => ids.has(edge.target))
+              .map((edge) => ({
+                ...edge,
+                id: uid('edge'),
+                source: newIds.get(edge.source) ?? edge.source,
+                target: newIds.get(edge.target)!,
+              })),
+          ],
+        },
+        true,
+      )
+    )
+      return;
     selected.current = new Set(newIds.values());
     latest.current.onSelect(clones[0]?.id ?? null);
   };
@@ -1044,7 +1069,7 @@ function GraphCanvas(props: NodeGraphProps) {
       );
       return;
     }
-    props.onChange(next, true);
+    if (!props.onChange(next, true)) return;
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         void fitView({ padding: 0.18, duration: 300 });
@@ -1185,16 +1210,19 @@ function GraphCanvas(props: NodeGraphProps) {
             dragging.current = true;
           }}
           onSelectionDragStop={commitPositions}
-          onDelete={remove}
           onBeforeDelete={async ({ nodes: candidates, edges: candidatesEdges }) => {
             const explicit = candidates.filter((node) => node.selected);
             const ids = new Set(explicit.map((node) => node.id));
-            return {
+            // Commit through the document first. Deleting a group can detach
+            // children outside local limits; do not let React Flow remove the
+            // live selection or edges before document admission succeeds.
+            remove({
               nodes: explicit,
               edges: candidatesEdges.filter(
                 (edge) => edge.selected || ids.has(edge.source) || ids.has(edge.target),
               ),
-            };
+            });
+            return false;
           }}
           onMove={(_, viewport) => setZoom(viewport.zoom)}
           onInit={() => {

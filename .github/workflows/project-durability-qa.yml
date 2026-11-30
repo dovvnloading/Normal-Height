@@ -9,6 +9,10 @@ on:
       - 'src/components/Modal.tsx'
       - 'src/hooks/useProjectLibraryBinding.ts'
       - 'src/model/project*'
+      - 'src/model/graph*'
+      - 'src/components/NodeGraph.tsx'
+      - 'tests/graph-position.test.ts'
+      - 'tests/e2e/graph-reuse.spec.ts'
       - 'src/model/sessionBackup.ts'
       - 'src/model/sessionOrder.ts'
       - 'src/model/autosave.ts'
@@ -40,10 +44,10 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx vitest run tests/project-library.test.ts tests/project-library-storage.test.ts tests/session-autosave.test.ts
+      - run: npx vitest run tests/project-library.test.ts tests/project-library-storage.test.ts tests/session-autosave.test.ts tests/graph-position.test.ts
       - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test tests/e2e/project-library.spec.ts --workers=1 --retries=0
+      - run: npx playwright test tests/e2e/project-library.spec.ts tests/e2e/graph-reuse.spec.ts --workers=1 --retries=0
       - uses: actions/upload-artifact@v4
         if: always()
         with:

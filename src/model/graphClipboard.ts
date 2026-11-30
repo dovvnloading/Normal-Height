@@ -1,6 +1,7 @@
 import type { TerrainGraph, TerrainNode, TerrainProject } from './types';
 import { parseProject } from './project';
 import { assertProjectStorageBudget } from './projectStorage';
+import { validGraphPosition } from './graphPosition';
 import { assertRasterBudget, MAX_PROJECT_FILE_BYTES } from './heightRaster';
 import {
   GRAPH_LIMIT_ERROR,
@@ -199,14 +200,7 @@ export function pasteGraphSnippet(
           y: node.position.y + anchor.y,
         },
   }));
-  if (
-    nodes.some(
-      (node) =>
-        ![node.position.x, node.position.y].every(
-          (coordinate) => Number.isFinite(coordinate) && Math.abs(coordinate) <= 1e6,
-        ),
-    )
-  )
+  if (nodes.some((node) => !validGraphPosition(node.position)))
     throw new Error(
       'The pasted nodes would exceed the graph coordinate limits. Move the view closer to the origin.',
     );

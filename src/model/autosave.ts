@@ -1,5 +1,6 @@
 import { parseProject, STORAGE_KEY } from './project';
 import type { TerrainProject } from './types';
+import { validateGraphPositions } from './graphPosition';
 import { readSessionBackup, writeSessionBackup } from './sessionBackup';
 import {
   newestSession,
@@ -150,6 +151,8 @@ export async function autosaveProject(
   try {
     return await withSessionLock<AutosaveResult>(async (locked) => {
       if (!current()) return 'superseded';
+      // Never replace either recoverable copy with a document the parser rejects.
+      if (validateGraphPositions(project.graph.nodes)) return 'unavailable';
       let primaryCommitted = false;
       let ordered = false;
       try {

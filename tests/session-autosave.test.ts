@@ -362,6 +362,23 @@ describe('last-session durable generation ordering', () => {
     expect((await loadLastSession())?.name).toBe('Last good');
   });
 
+  it('retains both valid session copies when an invalid node position reaches autosave', async () => {
+    const valid = named('Boundary terrain');
+    valid.graph = structuredClone(valid.graph);
+    valid.graph.nodes[0].position = { x: 1_000_000, y: -1_000_000 };
+    expect(await autosaveProject(valid, always)).toBe('committed');
+    const beforePrimary = values.get(STORAGE_KEY);
+    const beforeBackup = await readSessionBackup();
+    const invalid = structuredClone(valid);
+    invalid.graph.nodes[0].position.x += 1;
+    expect(await autosaveProject(invalid, always)).toBe('unavailable');
+    expect(values.get(STORAGE_KEY)).toBe(beforePrimary);
+    expect(await readSessionBackup()).toEqual(beforeBackup);
+    expect((await loadLastSession())?.graph.nodes[0].position).toEqual(
+      valid.graph.nodes[0].position,
+    );
+  });
+
   it('recovers from a corrupt primary without losing the validated backup', async () => {
     await save('Validated backup');
     values.set(STORAGE_KEY, '{"version":99,"__nhSession":{"savedAt":100,"generation":999}}');
