@@ -1,5 +1,6 @@
 import type { HeightField, TerrainProject, ViewSettings } from '../model/types';
 import { TERRAIN_SIZE } from './GroundExtension';
+import { normalizeWaterLevelMeters } from '../model/viewSettings';
 
 /** Water is an artist-facing render layer; it never changes an elevation or export sample. */
 export const WATER_PALETTES = {
@@ -62,11 +63,28 @@ export function waterHeightRange(field: HeightField | null, project: TerrainProj
   };
 }
 
+/**
+ * Keep the terrain-relative authoring range inside the same numeric domain
+ * used for saved manual water levels. Pad flat terrain as well as real relief.
+ */
+export function waterSliderRange(range: { min: number; max: number }): {
+  min: number; max: number; step: number;
+} {
+  const min = normalizeWaterLevelMeters(range.min);
+  const max = normalizeWaterLevelMeters(range.max);
+  const span = Math.max(25, max - min);
+  return {
+    min: normalizeWaterLevelMeters(Math.floor((min - span * 0.1) / 10) * 10),
+    max: normalizeWaterLevelMeters(Math.ceil((max + span * 0.1) / 10) * 10),
+    step: Math.max(0.5, Math.round(span / 600 * 2) / 2),
+  };
+}
+
 /** Auto follows the coast when present, otherwise wets the lowest 22% of relief. */
 export function resolveWaterLevelMeters(
   project: TerrainProject, settings: ViewSettings, field: HeightField | null,
 ): number {
-  if (settings.waterLevelMode === 'manual') return settings.waterLevel;
+  if (settings.waterLevelMode === 'manual') return normalizeWaterLevelMeters(settings.waterLevel);
   const linked = linkedCoastLevel(project);
   if (linked !== null) return linked;
   const { min, max } = waterHeightRange(field, project);

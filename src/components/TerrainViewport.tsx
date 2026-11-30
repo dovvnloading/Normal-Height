@@ -44,8 +44,8 @@ import type {
   ViewSettings,
 } from '../model/types';
 import { TerrainScene } from '../render/TerrainScene';
-import { resolveWaterLevelMeters, WATER_PALETTES, waterHeightRange } from '../render/water';
-import { DEFAULT_VIEW_SETTINGS } from '../model/viewSettings';
+import { resolveWaterLevelMeters, WATER_PALETTES, waterHeightRange, waterSliderRange } from '../render/water';
+import { DEFAULT_VIEW_SETTINGS, normalizeWaterLevelMeters } from '../model/viewSettings';
 import { DEFAULT_MAP_FRAMING, sampleGrid, sampleTerrain, terrainProfile, formatMeters } from '../model/viewportUX';
 import type { DifferenceMapResult, DifferenceStatistics } from '../render/compareMap';
 import type { MapFraming, TerrainPoint, ViewportTool } from '../model/viewportUX';
@@ -1125,10 +1125,9 @@ export function TerrainViewport({
     ...settings, waterLevelMode: 'coast',
   }, field), [field, project.graph, project.heightScale]);
   const displayedWaterLevel = settings.waterLevelMode === 'manual'
-    ? settings.waterLevel : autoWaterLevel;
-  const waterSpan = Math.max(25, waterRange.max - waterRange.min);
-  const waterSliderMin = Math.floor((waterRange.min - waterSpan * 0.1) / 10) * 10;
-  const waterSliderMax = Math.ceil((waterRange.max + waterSpan * 0.1) / 10) * 10;
+    ? normalizeWaterLevelMeters(settings.waterLevel) : autoWaterLevel;
+  const { min: waterSliderMin, max: waterSliderMax, step: waterSliderStep } =
+    waterSliderRange(waterRange);
   const previousLayer = useRef<MaterialLayer>('rock');
   if (brushSettings.layer !== 'erase') previousLayer.current = brushSettings.layer;
   const brushFeedback = useMemo(() => new BrushFeedback(), []);
@@ -2138,16 +2137,16 @@ export function TerrainViewport({
                     onClick={() => change({ waterLevelMode: 'coast' })}>Follow coastline</button>
                   <button type="button" aria-pressed={settings.waterLevelMode === 'manual'}
                     className={settings.waterLevelMode === 'manual' ? 'active' : ''}
-                    onClick={() => change({ waterLevelMode: 'manual', waterLevel: displayedWaterLevel })}>
+                    onClick={() => change({ waterLevelMode: 'manual', waterLevel: normalizeWaterLevelMeters(displayedWaterLevel) })}>
                     Custom</button>
                 </div>
                 <label className="nh-display-range">
                   <span>Water elevation<b>{Math.round(displayedWaterLevel).toLocaleString()} m</b></span>
                   <input type="range" aria-label="Water level"
                     min={waterSliderMin} max={waterSliderMax}
-                    step={Math.max(0.5, Math.round(waterSpan / 600 * 2) / 2)}
+                    step={waterSliderStep}
                     value={Math.min(waterSliderMax, Math.max(waterSliderMin, displayedWaterLevel))}
-                    onChange={e => change({ waterLevelMode: 'manual', waterLevel: Number(e.target.value) })} />
+                    onChange={e => change({ waterLevelMode: 'manual', waterLevel: normalizeWaterLevelMeters(Number(e.target.value)) })} />
                 </label>
                 <label className="nh-display-range">
                   <span>Wave height<b>{settings.waterWaveHeight.toFixed(1)} m</b></span>
