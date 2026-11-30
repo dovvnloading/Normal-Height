@@ -102,11 +102,13 @@ async function withSessionLock<T>(run: (locked: boolean) => Promise<T>): Promise
 }
 
 async function readLatest(): Promise<TerrainProject | null> {
-  const [primary, backup] = await Promise.allSettled([readPrimary(), readSessionBackup()]);
-  return newestSession(
-    primary.status === 'fulfilled' ? primary.value : null,
-    backup.status === 'fulfilled' ? backup.value : null,
-  )?.project ?? null;
+  // Read the backup first, then the primary. Without a Web Lock, a writer
+  // can replace a fallback primary and subsequently drop its acknowledgement
+  // from the backup. Comparing the old primary with that later backup would
+  // incorrectly resurrect the superseded fallback.
+  const backup = await readSessionBackup().catch(() => null);
+  const primary = await readPrimary().catch(() => null);
+  return newestSession(primary, backup)?.project ?? null;
 }
 
 /** Offer the newest available valid project, without modifying either store. */

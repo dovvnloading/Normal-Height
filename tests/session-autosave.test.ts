@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { autosaveProject, loadLastSession } from '../src/model/autosave';
 import { readSessionBackup } from '../src/model/sessionBackup';
+import * as sessionBackup from '../src/model/sessionBackup';
 import { createProject } from '../src/model/presets';
 import { createNode } from '../src/model/registry';
 import { parseProject, STORAGE_KEY } from '../src/model/project';
@@ -291,6 +292,49 @@ describe('last-session durable generation ordering', () => {
     expect((await loadLastSession())?.name).toBe('Second degraded primary');
     expect(lock).toHaveBeenCalled();
   });
+
+  it.each(['absent', 'denied'])(
+    'does not resurrect an acknowledged fallback during recovery when Web Locks are %s',
+    async (mode) => {
+      installLocks();
+      expect(await save('Initial')).toBe('committed');
+      vi.stubGlobal('indexedDB', undefined);
+      expect(await save('Old fallback')).toBe('committed');
+      const fallbackId = primary().__nhSession.fallbackId;
+      vi.stubGlobal('indexedDB', factory);
+      quota();
+      expect(await save('Acknowledged fallback')).toBe('committed');
+      expect((await readSessionBackup())?.acknowledgesFallback).toBe(fallbackId);
+      expect(primary().name).toBe('Old fallback');
+
+      // Model an unlocked recovery read overlapping two saves in another
+      // tab. The second ordered backup no longer needs to acknowledge the
+      // old fallback because the first save replaced the primary.
+      const readBackup = sessionBackup.readSessionBackup;
+      const delayedRead = vi.spyOn(sessionBackup, 'readSessionBackup').mockImplementationOnce(async () => {
+        installLocks();
+        allowPrimary();
+        expect(await save('First ordered edit')).toBe('committed');
+        expect(await save('Second ordered edit')).toBe('committed');
+        const latest = await readBackup();
+        expect(latest?.acknowledgesFallback).toBeUndefined();
+        return latest;
+      });
+      if (mode === 'absent') vi.stubGlobal('navigator', {});
+      else {
+        vi.stubGlobal('navigator', {
+          locks: {
+            request: vi.fn(async () => {
+              throw new DOMException('Lock denied', 'SecurityError');
+            }),
+          },
+        });
+      }
+
+      expect((await loadLastSession())?.name).toBe('Second ordered edit');
+      expect(delayedRead).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('fails closed without a safe ordering mechanism or when primary reads are denied', async () => {
     await save('Last good');
