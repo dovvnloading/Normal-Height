@@ -1,6 +1,7 @@
 import type { HeightField, TerrainProject, ViewSettings } from '../model/types';
 import { TERRAIN_SIZE } from './GroundExtension';
 import { normalizeWaterLevelMeters } from '../model/viewSettings';
+import { usesInput } from '../model/graph';
 
 /** Water is an artist-facing render layer; it never changes an elevation or export sample. */
 export const WATER_PALETTES = {
@@ -12,29 +13,45 @@ export const WATER_PALETTES = {
 
 export type WaterPalette = keyof typeof WATER_PALETTES;
 
-/** Use only a Coast node upstream of the active terrain output, not a disconnected branch. */
-export function linkedCoastLevel(project: TerrainProject): number | null {
-  const output = project.graph.nodes.find(node => node.kind === 'output');
-  if (!output) return null;
+/**
+ * Follow the evaluator's active inputs from the displayed preview target (or
+ * the terrain output). The nearest enabled Coast wins; ties use node ID in
+ * code-unit order, independent of serialized edge/node ordering.
+ */
+export function linkedCoastLevel(project: TerrainProject, previewNodeId?: string): number | null {
   const nodes = new Map(project.graph.nodes.map(node => [node.id, node]));
+  const target = previewNodeId === undefined
+    ? project.graph.nodes.find(node => node.kind === 'output')
+    : nodes.get(previewNodeId);
+  if (!target) return null;
+
   const upstream = new Map<string, string[]>();
   for (const edge of project.graph.edges) {
+    const consumer = nodes.get(edge.target);
+    if (!consumer || !usesInput(edge, consumer)) continue;
     const parents = upstream.get(edge.target) ?? [];
     parents.push(edge.source);
     upstream.set(edge.target, parents);
   }
+
   const seen = new Set<string>();
-  const queue = [output.id];
-  while (queue.length) {
-    const id = queue.shift()!;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const node = nodes.get(id);
-    if (node?.kind === 'coast' && typeof node.params.seaLevel === 'number' &&
-        Number.isFinite(node.params.seaLevel)) {
-      return node.params.seaLevel * project.heightScale;
+  let frontier = [target.id];
+  while (frontier.length) {
+    const next = new Set<string>();
+    for (const id of frontier.sort()) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const node = nodes.get(id);
+      if (!node) continue;
+      if (node.kind === 'coast' && !node.bypassed &&
+          typeof node.params.seaLevel === 'number' && Number.isFinite(node.params.seaLevel)) {
+        return node.params.seaLevel * project.heightScale;
+      }
+      for (const parent of upstream.get(id) ?? []) {
+        if (!seen.has(parent)) next.add(parent);
+      }
     }
-    queue.push(...(upstream.get(id) ?? []));
+    frontier = [...next];
   }
   return null;
 }
@@ -83,10 +100,10 @@ export function waterSliderRange(range: { min: number; max: number }): {
 /** Auto follows the coast when present, otherwise wets the lowest 22% of relief. */
 export function resolveWaterLevelMeters(
   project: TerrainProject, settings: ViewSettings, field: HeightField | null,
+  coastLevel: number | null = linkedCoastLevel(project),
 ): number {
   if (settings.waterLevelMode === 'manual') return normalizeWaterLevelMeters(settings.waterLevel);
-  const linked = linkedCoastLevel(project);
-  if (linked !== null) return linked;
+  if (coastLevel !== null) return coastLevel;
   const { min, max } = waterHeightRange(field, project);
   return min + (max - min) * 0.22;
 }

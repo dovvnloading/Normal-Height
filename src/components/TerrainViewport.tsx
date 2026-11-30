@@ -75,6 +75,7 @@ const completedSelection = (selection: PaintSelection | null): PaintSelection | 
 interface TerrainViewportProps {
   paintSession: number;
   maskPreview: boolean;
+  coastLevel: number | null;
   spline: TerrainNode | null;
   splineEditing: boolean;
   onSplinePath: (path: SplinePoint[]) => void;
@@ -1056,6 +1057,7 @@ function MapLegend({
 export function TerrainViewport({
   paintSession,
   maskPreview,
+  coastLevel,
   spline,
   splineEditing,
   onSplinePath,
@@ -1123,7 +1125,7 @@ export function TerrainViewport({
   const waterRange = useMemo(() => waterHeightRange(field, project), [field, project.heightScale]);
   const autoWaterLevel = useMemo(() => resolveWaterLevelMeters(project, {
     ...settings, waterLevelMode: 'coast',
-  }, field), [field, project.graph, project.heightScale]);
+  }, field, coastLevel), [field, coastLevel, project.heightScale]);
   const displayedWaterLevel = settings.waterLevelMode === 'manual'
     ? normalizeWaterLevelMeters(settings.waterLevel) : autoWaterLevel;
   const { min: waterSliderMin, max: waterSliderMax, step: waterSliderStep } =
@@ -1421,9 +1423,9 @@ export function TerrainViewport({
   }, [attempt]);
 
   useEffect(() => {
-    if (field) sceneRef.current?.update(field, renderProject, settings);
+    if (field) sceneRef.current?.update(field, renderProject, settings, coastLevel);
     else sceneRef.current?.applySettings(settings);
-  }, [field, renderProject, settings, attempt]);
+  }, [field, renderProject, settings, coastLevel, attempt]);
 
   const sceneBrush = effectiveMode === '3d' || effectiveMode === 'split' ? activeBrush : null;
   useEffect(() => {

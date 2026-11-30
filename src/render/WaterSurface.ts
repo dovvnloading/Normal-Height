@@ -218,7 +218,10 @@ export class WaterSurface {
     this.scene.add(this.mesh);
   }
 
-  update(field: HeightField, project: TerrainProject, settings: ViewSettings) {
+  update(
+    field: HeightField, project: TerrainProject, settings: ViewSettings,
+    coastLevel: number | null = linkedCoastLevel(project),
+  ) {
     if (this.heightSource !== field.height) {
       this.heightTexture?.dispose();
       const texture = new THREE.DataTexture(
@@ -235,11 +238,11 @@ export class WaterSurface {
       this.mesh.material.uniforms.uHeightMap.value = texture;
     }
     const u = this.mesh.material.uniforms;
-    const level = resolveWaterLevelMeters(project, settings, field);
+    const level = resolveWaterLevelMeters(project, settings, field, coastLevel);
     // For authored Coast graphs, dissolve the square floating-tile boundary
     // into a broad open sea; artists may turn this off for tile-only previews.
     // Inland water keeps its natural confined basins by default.
-    const hasCoast = linkedCoastLevel(project) !== null;
+    const hasCoast = coastLevel !== null;
     const extent = settings.waterHorizon
       ? hasCoast ? 3.4 : settings.expandGround ? 2.5 : 1
       : 1;

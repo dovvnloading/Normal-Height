@@ -25,7 +25,7 @@ import type { SplinePoint } from '../model/splines';
 import { Atmosphere, skyLighting } from './Atmosphere';
 import { GroundExtension, TERRAIN_SIZE } from './GroundExtension';
 import { WaterSurface } from './WaterSurface';
-import { resolveWaterLevelMeters } from './water';
+import { linkedCoastLevel, resolveWaterLevelMeters } from './water';
 import { updatePreviewTexture } from './pbrTexture';
 import { applyPackedPBRMaterial } from './pbrMaterial';
 import { createTerrainPicker } from './terrainPicking';
@@ -99,6 +99,9 @@ export class TerrainScene {
   private atmosphere: Atmosphere | null = null;
   private groundExtension: GroundExtension | null = null;
   private water: WaterSurface | null = null;
+  // Each completed field carries its own coastline context while a newer
+  // surface is prepared asynchronously. Weak keys follow the field lifetime.
+  private readonly waterCoastLevels = new WeakMap<HeightField, number | null>();
   private lastWaterFrame = 0;
   private waterFrameInterval = 1 / 30;
   private theme: 'light' | 'dark' = 'light';
@@ -777,9 +780,15 @@ export class TerrainScene {
     }
   }
 
-  update(field: HeightField, project: TerrainProject, settings: ViewSettings) {
+  update(
+    field: HeightField, project: TerrainProject, settings: ViewSettings,
+    coastLevel: number | null = linkedCoastLevel(project),
+  ) {
+    const coastChanged = this.waterCoastLevels.get(field) !== coastLevel;
+    this.waterCoastLevels.set(field, coastLevel);
     const qualityChanged = this.settings.meshQuality !== settings.meshQuality;
     if (settings !== this.settings) this.applySettings(settings);
+    else if (coastChanged && this.field === field) this.syncWater();
     if (qualityChanged) {
       const plan = this.planCurrentMesh();
       if (plan) this.scheduleMesh(plan);
@@ -883,14 +892,17 @@ export class TerrainScene {
       this.water = null;
       monitor.waterStatus = 'inactive';
       delete monitor.waterLevelMeters;
+      delete monitor.waterExtent;
       return;
     }
     this.water ??= new WaterSurface(this.scene);
-    this.water.update(this.field, this.project, this.settings);
+    const coastLevel = this.waterCoastLevels.get(this.field) ?? null;
+    this.water.update(this.field, this.project, this.settings, coastLevel);
     monitor.waterStatus = 'ready';
     monitor.waterLevelMeters = resolveWaterLevelMeters(
-      this.project, this.settings, this.field,
+      this.project, this.settings, this.field, coastLevel,
     ).toFixed(2);
+    monitor.waterExtent = String(this.water.mesh.scale.x);
     this.needsRender = true;
   }
 
