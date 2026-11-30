@@ -125,17 +125,26 @@ try {
     );
     process.stdout.write(`Verified ${destination}\n`);
   }
-  // Real periodic CLI exports, with unequal physical sample spacing and a
-  // partial crop along X. A cosine component makes one-sided seam derivatives
-  // disagree, while the sine component exercises nonzero wrapped derivatives.
-  for (let z = 0; z < height; z++)
-    for (let x = 0; x < width; x++) {
-      const theta = (2 * Math.PI * (x % (width - 1))) / (width - 1);
-      const phi = (2 * Math.PI * (z % (height - 1))) / (height - 1);
-      const elevation = 10 + 1.6 * Math.cos(theta) + 0.8 * Math.sin(phi) + 1.2 * Math.cos(phi);
-      data.setFloat32((z * width + x) * 4, elevation, true);
-    }
-  const periodicWorld = createWorldDefinition(project);
+  // Use a supported procedural source, not an imported raster: the World
+  // engine intentionally rejects imported rasters in periodic domains.
+  // Keep moderate physical slopes so this fixture isolates stencil behavior
+  // rather than Blender's custom-normal encoding precision tail.
+  const { STUDIO_DEFAULTS } = await server.ssrLoadModule('/src/model/noiseStudio.ts');
+  const noise = createNode('noise', { x: 0, y: 0 }, 'periodic-noise');
+  noise.params = {
+    ...STUDIO_DEFAULTS,
+    noiseModel: 'v3',
+    kernel: 'perlin',
+    fractal: 'fbm',
+    octaves: 2,
+    scale: 2.3,
+    rotation: 13,
+    seed: 14,
+    sampling: 'point',
+    amplitude: 1.2,
+    offset: -0.2,
+  };
+  const periodicWorld = createWorldDefinition({ worldSize: 32, heightScale: 8 });
   periodicWorld.domain = {
     ...periodicWorld.domain,
     width: 32,
@@ -151,14 +160,20 @@ try {
   const periodicProject = parseProject({
     ...project,
     name: 'Blender periodic qualification',
+    worldSize: 32,
+    heightScale: 8,
     world: periodicWorld,
     graph: {
-      ...project.graph,
-      nodes: project.graph.nodes.map((node) =>
-        node.id === source.id
-          ? { ...node, raster: { ...source.raster, data: encodeSamples(bytes) } }
-          : node,
-      ),
+      nodes: [noise, target],
+      edges: [
+        {
+          id: 'periodic-noise-output',
+          source: noise.id,
+          target: target.id,
+          sourceHandle: 'height',
+          targetHandle: 'in',
+        },
+      ],
     },
   });
   const periodicInput = resolve(output, 'periodic-world.nhterrain.json');
@@ -195,7 +210,10 @@ try {
       throw new Error(result.stderr || result.stdout || `CLI build failed: ${name}`);
     const report = JSON.parse(result.stdout.trim());
     if (!report.ok) throw new Error(`CLI rejected ${name}: ${result.stdout}`);
-    await writeFile(resolve(output, `build-${name}.json`), JSON.stringify(report, null, 2) + '\n');
+    await writeFile(
+      resolve(output, `build-${name}.json`),
+      JSON.stringify(report, null, 2) + '\n',
+    );
     process.stdout.write(`Verified ${destination}\n`);
   }
 } finally {
