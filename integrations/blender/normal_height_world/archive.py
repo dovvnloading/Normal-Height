@@ -24,6 +24,12 @@ MAX_EXPANDED_BYTES = 512 * 1024 * 1024
 MAX_ENTRY_BYTES = 64 * 1024 * 1024
 MAX_ENTRIES = 8192
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+# World schema v1 bounds authored origins and extents separately. Region and
+# tile origins may lie east/south of the authored-origin limit.
+MAX_DOMAIN_ORIGIN = 1e12
+MAX_DOMAIN_EXTENT = 1e9
+MAX_DERIVED_ORIGIN = MAX_DOMAIN_ORIGIN + MAX_DOMAIN_EXTENT
+MAX_DOMAIN_CELLS = 32768
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 GENESIS_FIELDS = {
     "hardness": "unitless", "lithology": "category-id", "uplift": "meters",
@@ -59,8 +65,47 @@ def _pair(value, label, convert):
     return tuple(convert(item, label) for item in value)
 
 
-def _close(a, b):
-    return math.isclose(a, b, rel_tol=1e-10, abs_tol=1e-7)
+def _lattice_close(actual, expected, spacing, *operation_scales):
+    """Allow binary64 rounding, never a displacement of a quarter sample or more.
+
+    The exporter computes tile origins via the authored domain, while the
+    importer adds offsets to the region origin. Include the operands' ULPs
+    because cancellation near zero can hide the scale of those operations.
+    No tolerance is proportional to the absolute world coordinate itself.
+    """
+    ulp = max(math.ulp(value) for value in (actual, expected, *operation_scales))
+    difference = abs(actual - expected)
+    return difference <= 4 * ulp and difference < spacing / 4
+
+
+def _derived_origin(value, label):
+    return _number(value, label, -MAX_DOMAIN_ORIGIN, MAX_DERIVED_ORIGIN)
+
+
+def _validate_region_axis(domain, region, axis, samples, origin, extent, spacing):
+    """Check the exported rectangle against the authored Cartesian domain."""
+    domain_origin = _number(domain.get(f"origin{axis}"), "Authored World origin",
+                            -MAX_DOMAIN_ORIGIN, MAX_DOMAIN_ORIGIN)
+    domain_extent = _number(domain.get("width" if axis == "X" else "depth"),
+                            "Authored World extent", 1, MAX_DOMAIN_EXTENT)
+    cells = _integer(domain.get(f"cells{axis}"), "Authored World intervals", 1, MAX_DOMAIN_CELLS)
+    start = _number(region.get(f"start{axis}"), "Export region start", 0, cells)
+    span = _number(region.get(f"cells{axis}"), "Export region intervals", 0, cells)
+    if span <= 0 or start + span > cells:
+        raise WorldImportError("The export region must lie inside the authored World domain.")
+    expected_origin = domain_origin + (start / cells) * domain_extent
+    expected_extent = domain_extent * span / cells
+    expected_spacing = expected_extent / (samples - 1)
+    # Mirror the World grid's binary64 spacing floor, including a crop near
+    # zero in a large domain. A fine grid must still have resolvable coordinates.
+    scales = (domain_origin, domain_extent, domain_origin + domain_extent)
+    minimum_spacing = max(abs(scales[0]), abs(scales[2])) * math.ulp(1.0) * 8
+    if (spacing < minimum_spacing or
+            not _lattice_close(origin, expected_origin, spacing, *scales) or
+            not _lattice_close(extent, expected_extent, spacing) or
+            not _lattice_close(spacing, expected_spacing, spacing)):
+        raise WorldImportError("World region origin, extent or sample spacing disagrees with the authored lattice.")
+    return scales
 
 
 def _path(value):
@@ -297,11 +342,13 @@ class WorldArchive:
         if dimensions.get("intervals") != [nx - 1, nz - 1] or nx * nz > max_vertices:
             raise WorldImportError("World samples exceed the vertex budget or disagree with interval counts. Export a smaller region or lower-resolution World.")
         dx, dz = _pair(dimensions.get("sampleSpacingMeters"), "Sample spacing", lambda x, label: _number(x, label, 1e-8, 1e9))
-        ox, oz = _pair(dimensions.get("originMeters"), "World origin", _number)
-        width = _number(dimensions.get("widthMeters"), "World width", 1e-8, 1e9)
-        depth = _number(dimensions.get("depthMeters"), "World depth", 1e-8, 1e9)
-        if not _close(width, (nx - 1) * dx) or not _close(depth, (nz - 1) * dz):
-            raise WorldImportError("World extents and sample spacing disagree.")
+        ox, oz = _pair(dimensions.get("originMeters"), "World region origin", _derived_origin)
+        width = _number(dimensions.get("widthMeters"), "World width", 1e-8, MAX_DOMAIN_EXTENT)
+        depth = _number(dimensions.get("depthMeters"), "World depth", 1e-8, MAX_DOMAIN_EXTENT)
+        domain = _object(_object(manifest.get("world"), "World").get("domain"), "World domain")
+        region = _object(manifest.get("region"), "Export region")
+        scales_x = _validate_region_axis(domain, region, "X", nx, ox, width, dx)
+        scales_z = _validate_region_axis(domain, region, "Z", nz, oz, depth, dz)
         encoding = _object(manifest.get("encoding"), "Height encoding")
         format_ = encoding.get("heightFormat")
         minimum = _number(encoding.get("elevationMinMeters"), "Minimum elevation")
@@ -322,8 +369,11 @@ class WorldArchive:
             addresses.add(address)
             tw, th = _pair(tile.get("samples"), "Tile samples", lambda x, label: _integer(x, label, 2, 513))
             x0, z0 = _pair(tile.get("sampleOffset"), "Tile sample offset", lambda x, label: _integer(x, label, 0, 8192))
-            tx, tz = _pair(tile.get("originMeters"), "Tile origin", _number)
-            if x0 + tw > nx or z0 + th > nz or not _close(tx, ox + x0 * dx) or not _close(tz, oz + z0 * dz):
+            tx, tz = _pair(tile.get("originMeters"), "Tile origin", _derived_origin)
+            canonical_x, canonical_z = ox + x0 * dx, oz + z0 * dz
+            if (x0 + tw > nx or z0 + th > nz or
+                    not _lattice_close(tx, canonical_x, dx, *scales_x) or
+                    not _lattice_close(tz, canonical_z, dz, *scales_z)):
                 raise WorldImportError("A tile's physical origin or sample bounds disagree with the World lattice.")
             cells = coverage[z0:z0 + th - 1, x0:x0 + tw - 1]
             if np.any(cells):
@@ -402,7 +452,9 @@ class WorldArchive:
                 raise WorldImportError("A tile is missing a declared Genesis map.")
             if "height" not in by_map:
                 raise WorldImportError("A tile has no height map.")
-            tiles.append(Tile(address, (x0, z0), (tw, th), (tx, tz), by_map))
+            # Retain canonical coordinates for metadata, not independently
+            # rounded (or slightly perturbed) coordinates from a tile record.
+            tiles.append(Tile(address, (x0, z0), (tw, th), (canonical_x, canonical_z), by_map))
         if expected != set(members) or not np.all(coverage) or not np.all(np.isfinite(heights)):
             raise WorldImportError("World tile coverage has holes or the archive contains undeclared members.")
         return cls(manifest, project, tiles, heights, images, vertices, source)

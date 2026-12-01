@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 import zipfile
@@ -278,6 +279,135 @@ def check_large_datum(directory):
     return {"unrebasedRejected": True, "physicalOffsetMeters": expected_offset, "maxRebasedHeightErrorMeters": error}
 
 
+def check_far_origin(directory):
+    """Qualify real exported full/cropped lattices and malformed tile positions."""
+    reports = {}
+    for name in ("far-origin-full", "far-origin-crop"):
+        source = directory / f"world-{name}.zip"
+        before = scene_state()
+        archive = WorldArchive.read(source)
+        dimensions = archive.manifest["dimensions"]
+        ox, oz = dimensions["originMeters"]
+        dx, dz = dimensions["sampleSpacingMeters"]
+        assert archive.manifest["world"]["domain"]["originX"] == 1e12
+        assert any(tile.origin[0] > 1e12 and tile.origin[1] > 1e12 for tile in archive.tiles)
+        if name.endswith("crop"):
+            assert ox > 1e12 and oz > 1e12
+        else:
+            assert ox == oz == 1e12
+
+        def reject(path, message, rebase=True):
+            try:
+                bridge.import_world(path, rebase_origin=rebase)
+                raise AssertionError(f"Unexpected successful import: {path}")
+            except WorldImportError as error:
+                assert message in str(error), str(error)
+            assert scene_state() == before
+
+        reject(source, "far-origin World", rebase=False)
+
+        def change_manifest(entries, edit):
+            manifest = json.loads(entries["manifest.json"])
+            edit(manifest)
+            entries["manifest.json"] = json.dumps(manifest).encode()
+
+        # A one-sample error on either axis must fail even if the global
+        # coordinate is so large that the former relative comparison passed.
+        for axis, spacing in enumerate((dx, dz)):
+            bad = directory / f"{name}-shifted-{axis}.zip"
+
+            def shift(entries):
+                def edit(manifest):
+                    manifest["tiles"][-1]["originMeters"][axis] += spacing
+                change_manifest(entries, edit)
+
+            copy_bad_archive(source, bad, shift)
+            reject(bad, "physical origin")
+
+        bad_region = directory / f"{name}-shifted-region.zip"
+
+        def shift_region(entries):
+            def edit(manifest):
+                manifest["dimensions"]["originMeters"][0] += dx
+                for tile in manifest["tiles"]:
+                    tile["originMeters"][0] += dx
+            change_manifest(entries, edit)
+
+        copy_bad_archive(source, bad_region, shift_region)
+        reject(bad_region, "authored lattice")
+
+        # One ULP of metadata roundoff is allowed; it must not move the mesh.
+        rounded = directory / f"{name}-rounded.zip"
+
+        def round_tile(entries):
+            def edit(manifest):
+                origin = manifest["tiles"][-1]["originMeters"]
+                origin[0] = math.nextafter(origin[0], math.inf)
+                origin[1] = math.nextafter(origin[1], math.inf)
+            change_manifest(entries, edit)
+
+        copy_bad_archive(source, rounded, round_tile)
+        canonical = {}
+        max_error = 0.0
+        max_seam = 0.0
+        for path in (source, rounded):
+            result = bridge.import_world(path, rebase_origin=True)
+            owned = bridge._OwnedData()
+            owned.collections = [result.collection]
+            owned.objects = list(result.objects)
+            owned.meshes = [obj.data for obj in result.objects]
+            owned.materials = [obj.data.materials[0] for obj in result.objects]
+            owned.texts = [bpy.data.texts[result.collection[key]] for key in ("nh_manifest_text", "nh_project_text")]
+            try:
+                assert len(result.objects) == 4
+                assert result.coordinate_offset_meters[:2] == (ox, oz)
+                assert tuple(result.collection["nh_coordinate_offset_m"][:2]) == (ox, oz)
+                seen = {}
+                shared = 0
+                for obj, tile in zip(result.objects, result.archive.tiles):
+                    x0, z0 = tile.offset
+                    width, height = tile.samples
+                    # Check the Float32 transform directly, rather than adding
+                    # 1e12 back to local vertices and masking sub-ULP errors.
+                    expected_location = np.array(
+                        (x0 * dx / result.meters_per_unit, -z0 * dz / result.meters_per_unit),
+                        dtype=np.float32,
+                    )
+                    np.testing.assert_array_equal(np.array(obj.location[:2]), expected_location)
+                    assert tuple(obj["nh_origin_east_south_m"]) == (ox + x0 * dx, oz + z0 * dz)
+                    xs, zs = np.meshgrid(np.arange(width), np.arange(height))
+                    expected = np.column_stack((((xs + x0) * dx).ravel(), (-(zs + z0) * dz).ravel()))
+                    actual = object_vertices(obj)[:, :2] * result.meters_per_unit
+                    max_error = max(max_error, float(np.max(np.abs(actual - expected))))
+                    if path == source:
+                        canonical[tile.address] = actual.copy()
+                    else:
+                        np.testing.assert_array_equal(actual, canonical[tile.address])
+                    for index, point in enumerate(actual):
+                        key = (x0 + index % width, z0 + index // width)
+                        if key in seen:
+                            shared += 1
+                            max_seam = max(max_seam, float(np.max(np.abs(point - seen[key]))))
+                        else:
+                            seen[key] = point
+                assert shared == 59
+                assert len(seen) == 33 * 25
+                assert max_error < 1e-4, (name, max_error)
+                assert max_seam < 1e-4, (name, max_seam)
+            finally:
+                owned.rollback()
+            assert scene_state() == before
+        reports[name] = {
+            "tiles": 4, "regionOriginMeters": [ox, oz],
+            "maxRebasedHorizontalErrorMeters": max_error,
+            "maxSharedBorderErrorMeters": max_seam,
+            "unrebasedRejected": True, "wholeSampleOffsetsRejected": True,
+            "shiftedRegionRejected": True, "oneUlpRoundoffPlacementIdentical": True,
+            "sceneUnchangedAfterRejections": True,
+        }
+    return reports
+
+
 def check_periodic_import(directory):
     """Exercise the real CLI -> decoder -> mesh path, including decoded normals."""
     reports = {}
@@ -452,6 +582,7 @@ def main():
             result.collection.hide_viewport = True
     report["failureChecks"] = assert_rollback(directory)
     report["largeDatum"] = check_large_datum(directory)
+    report["farOriginLattices"] = check_far_origin(directory)
     report["periodicMath"] = run_normal_checks()
     report["periodicImports"] = check_periodic_import(directory)
     render_scene(directory)

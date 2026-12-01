@@ -32,7 +32,7 @@ Import creates one new collection with one independently editable mesh and mater
 | World east / +X                                      | Blender +X                                                                                         |
 | World south / +Z                                     | Blender −Y; Blender +Y is north                                                                    |
 | Physical elevation in meters                         | Blender +Z, divided by the scene's meters-per-unit scale                                           |
-| Tile origin                                          | Object translation; vertices use coordinates relative to that tile and a common elevation anchor   |
+| Tile sample offset                                   | Object translation from the common region lattice; vertices are local to each tile and elevation anchor |
 | Shared border samples                                | Duplicated vertices with matching physical positions; no welding or decimation is silently applied |
 | `basecolor`                                          | Packed image marked **sRGB**, connected to Principled Base Color                                   |
 | `orm`                                                | Packed **Non-Color** image; green → roughness, blue → metallic                                     |
@@ -58,7 +58,9 @@ All imported textures are packed directly from validated PNG bytes in memory. Ar
 
 ### Large coordinates and elevation datums
 
-**Rebase origin** subtracts the export's east/south origin and minimum elevation, placing the mesh near Blender's scene origin. The exact physical offset is retained on the collection in `nh_coordinate_offset_m`, together with the source origin, sample spacing, and meters-per-unit conversion.
+**Rebase origin** places the mesh near Blender's scene origin using the integer sample offsets multiplied by the common physical spacing, without subtracting large rounded absolute tile coordinates. The exact physical offset is retained on the collection in `nh_coordinate_offset_m`, together with the source origin, sample spacing, and meters-per-unit conversion.
+
+World schema v1 permits authored origins within ±1e12 m and positive extents up to 1e9 m. A derived region or tile origin can therefore exceed +1e12 m. The bridge checks the region against the authored domain and the tile positions against the common region lattice. It accepts at most four binary64 ULPs of arithmetic roundoff (accounting for the operands' scale), strictly less than one quarter of a sample interval. Object placement and tile origin metadata use the canonical lattice, not independently declared tile positions; the original manifest remains embedded unchanged.
 
 Without rebasing, the bridge rejects horizontal translations whose estimated Float32 spacing could consume a quarter of a sample interval. It also rejects an elevation translation whose estimated Float32 error exceeds the largest of 1 mm, one hundred-thousandth of a horizontal sample interval, or the source 16-bit height quantization step. These checks prevent an apparently successful import from silently losing a large datum's vertical detail. They do not add precision absent from the exported source values.
 
@@ -108,7 +110,7 @@ The runner builds an asymmetric 960 × 640 m source with a 33 × 25 sample latti
 
 The suite also checks analytical periodic normals and real RAW32 periodic World imports, including rectangular sample spacing, both complete axes, and separate X/Z partial crops. It compares pre-encoding normals and decoded Blender corner normals against an independent stencil, and reports the opposite-border angular differences. The analytical checks can also run without Blender using `python integrations/blender/normal_checks.py` with NumPy installed.
 
-The suite also exercises all five PNG row filters, decompression/entry/vertex budgets, inconsistent origins, missing tiles, changed shared heights with valid CRCs, invalid lithology IDs and UInt8 dimensions, incorrect Genesis units, unsafe member paths, corrupt DEFLATE, post-allocation rollback, and a large elevation datum that must be rebased. It saves a `.blend`, makes the original World ZIP files unavailable, opens that `.blend` in a **second Blender process**, verifies packed pixels and geometry against recorded SHA-256 signatures, and renders again.
+The suite also exercises all five PNG row filters, decompression/entry/vertex budgets, inconsistent origins, missing tiles, changed shared heights with valid CRCs, invalid lithology IDs and UInt8 dimensions, incorrect Genesis units, unsafe member paths, corrupt DEFLATE, post-allocation rollback, and a large elevation datum that must be rebased. Real CLI full-region and fractional-crop archives at +1e12 m exercise derived origins, rebased geometry and shared borders; malformed whole-sample offsets and translated regions must be rejected before scene changes, while one-ULP tile-origin roundoff must leave geometry identical. It saves a `.blend`, makes the original World ZIP files unavailable, opens that `.blend` in a **second Blender process**, verifies packed pixels and geometry against recorded SHA-256 signatures, and renders again.
 
 Evidence includes `qualification-initial.json`, `qualification-reopened.json`, the three CLI build reports, `qualified-world.blend`, and actual CPU renders before and after reopening. The fixture is an analytical integration test, not a terrain-art quality benchmark or a measurement at the two-million-vertex limit.
 

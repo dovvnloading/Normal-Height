@@ -194,9 +194,10 @@ def import_world(filepath, *, context=None, max_vertices=MAX_VERTICES,
     if not math.isfinite(meters_per_unit) or not 1e-9 <= meters_per_unit <= 1e9:
         raise WorldImportError("The current scene has an unsupported unit scale.")
     offset = (ox, oz, elevation_anchor) if rebase_origin else (0.0, 0.0, 0.0)
-    max_horizontal = max(abs(ox - offset[0]), abs(oz - offset[1]),
-                         abs(ox + dimensions["widthMeters"] - offset[0]),
-                         abs(oz + dimensions["depthMeters"] - offset[1]))
+    base_x, base_z = (0.0, 0.0) if rebase_origin else (ox, oz)
+    max_horizontal = max(abs(base_x), abs(base_z),
+                         abs(base_x + dimensions["widthMeters"]),
+                         abs(base_z + dimensions["depthMeters"]))
     if max_horizontal * np.finfo(np.float32).eps * 4 > min(dx, dz):
         raise WorldImportError("This far-origin World would lose sample precision in Blender. Enable Rebase origin; the original physical offset will be retained as metadata.")
     encoding = archive.manifest["encoding"]
@@ -230,8 +231,11 @@ def import_world(filepath, *, context=None, max_vertices=MAX_VERTICES,
             mesh.materials.append(material)
             obj = bpy.data.objects.new(name, mesh)
             owned.objects.append(obj)
-            obj.location = ((tile.origin[0] - offset[0]) / meters_per_unit,
-                            -(tile.origin[1] - offset[1]) / meters_per_unit,
+            # Place from the common lattice. In particular, do not subtract
+            # two large absolute coordinates to recover a small rebased offset.
+            x0, z0 = tile.offset
+            obj.location = ((base_x + x0 * dx) / meters_per_unit,
+                            -(base_z + z0 * dz) / meters_per_unit,
                             (elevation_anchor - offset[2]) / meters_per_unit)
             obj["nh_tile"] = list(tile.address)
             obj["nh_origin_east_south_m"] = list(tile.origin)
