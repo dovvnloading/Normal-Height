@@ -8,7 +8,7 @@ import {
   serializeProjectFile,
   PROJECT_STORAGE_ERROR,
 } from '../model/projectStorage';
-import { MAX_PROJECT_FILE_BYTES } from '../model/heightRaster';
+import { FLOAT32_LE_RAW_EXTENSION, MAX_PROJECT_FILE_BYTES } from '../model/heightRaster';
 import { resolveSurface } from '../materials/pbr';
 import { createDiagnosticAccumulator } from '../materials/terrainAnalysis';
 import {
@@ -1148,7 +1148,7 @@ export async function streamWorldExport(
           format === 'png16' || format === 'rgba8'
             ? 'png'
             : format === 'raw32'
-              ? 'f32.raw'
+              ? FLOAT32_LE_RAW_EXTENSION
               : format === 'raw8'
                 ? 'u8.raw'
                 : options.profile === 'unity'

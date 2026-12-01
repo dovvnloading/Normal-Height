@@ -7,7 +7,8 @@ import { STUDIO_DEFAULTS } from '../src/model/noiseStudio';
 import type { TerrainProject } from '../src/model/types';
 import { generateWorldRegion } from '../src/engine/world';
 import { WORLD_MATERIAL_MAPS } from '../src/materials/worldMaterial';
-import { encodeSamples, MAX_PROJECT_FILE_BYTES } from '../src/model/heightRaster';
+import { decodeSamples, encodeSamples, MAX_PROJECT_FILE_BYTES } from '../src/model/heightRaster';
+import { importHeightRaster } from '../src/import/heightmap';
 import { parseProject } from '../src/model/project';
 import {
   checkWorldExportBudget,
@@ -151,6 +152,58 @@ function png(bytes: Uint8Array) {
 }
 
 describe('World export contracts', () => {
+  it('round-trips a rectangular World RAW32 tile without guessing a UInt16 square', async () => {
+    const value = options();
+    const source = createNode('heightImport', { x: 0, y: 0 }, 'source');
+    source.params = { gain: 1, offsetMeters: 0, flipY: false };
+    const input = new Uint8Array(16);
+    const inputView = new DataView(input.buffer);
+    [-100.25, 23.75, -37.25, 86.75].forEach((meters, i) =>
+      inputView.setFloat32(i * 4, meters, true),
+    );
+    source.raster = {
+      name: 'signed-plane.r32', width: 2, height: 2, format: 'f32le',
+      data: encodeSamples(input),
+    };
+    const output = createNode('output', { x: 1, y: 0 }, 'out');
+    value.project.graph = {
+      nodes: [source, output],
+      edges: [{ id: 'source-out', source: source.id, sourceHandle: 'height', target: output.id, targetHandle: 'in' }],
+    };
+    value.project.heightScale = 128;
+    value.world.domain = {
+      ...value.world.domain,
+      originX: 0, originZ: 0, width: 31, depth: 63,
+      cellsX: 31, cellsZ: 63, heightScale: 128, datum: 0,
+    };
+    value.samplesX = 32;
+    value.samplesZ = 64;
+    value.tileIntervals = 64;
+
+    const { files, manifest } = await collect(value);
+    expect(manifest.tiles).toHaveLength(1);
+    const tile = manifest.tiles[0];
+    expect(tile.samples).toEqual([32, 64]);
+    const entry = tile.files.find((file) => file.map === 'height')!;
+    expect(entry.path).toBe('tiles/height_x0_y0.f32.raw');
+    const bytes = files[entry.path];
+    expect(bytes.byteLength).toBe(8192);
+    const file = new File([new Uint8Array(bytes)], 'height_x0_y0.f32.raw');
+
+    await expect(importHeightRaster(file)).rejects.toThrow('unless a layout is specified');
+    const raster = await importHeightRaster(file, {
+      width: tile.samples[0], height: tile.samples[1], sampleType: 'float32', byteOrder: 'little',
+    });
+    expect([raster.width, raster.height, raster.format]).toEqual([32, 64, 'f32le']);
+    const restored = decodeSamples(raster);
+    expect(restored).toEqual(bytes);
+    const view = new DataView(restored.buffer);
+    // Independent analytical plane: north-west -100.25 m, south-east +86.75 m.
+    for (let z = 0; z < 64; z++)
+      for (let x = 0; x < 32; x++)
+        expect(view.getFloat32((z * 32 + x) * 4, true)).toBe(-100.25 + 4 * x + z);
+  });
+
   it('reports Float32 elevation precision independently of the uint16 range', async () => {
     const value = options();
     value.world.domain.datum = 2 ** 20;

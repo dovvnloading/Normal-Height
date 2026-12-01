@@ -13,13 +13,38 @@ import { createNode } from '../model/registry';
 describe('explicit RAW grid import', () => {
   it('suggests filename conventions without inventing rectangular dimensions', () => {
     expect(defaultRawEncoding('survey.R32')).toEqual({ sampleType: 'float32', byteOrder: 'little' });
+    expect(defaultRawEncoding('height_x0_y0.f32.raw')).toEqual({ sampleType: 'float32', byteOrder: 'little' });
+    expect(defaultRawEncoding('HEIGHT_X0_Y0.F32.RAW')).toEqual({ sampleType: 'float32', byteOrder: 'little' });
+    expect(defaultRawEncoding('survey-f32le.raw')).toEqual({ sampleType: 'float32', byteOrder: 'little' });
+    expect(defaultRawEncoding('survey.r16')).toEqual({ sampleType: 'uint16', byteOrder: 'little' });
     expect(defaultRawEncoding('survey-f32be.raw')).toEqual({ sampleType: 'float32', byteOrder: 'big' });
     expect(defaultRawEncoding('survey-u16be.raw')).toEqual({ sampleType: 'uint16', byteOrder: 'big' });
     expect(defaultRawEncoding('survey.raw')).toEqual({ sampleType: 'uint16', byteOrder: 'little' });
     expect(suggestedRawSide(32, 'uint16')).toBe(4);
     expect(suggestedRawSide(24, 'float32')).toBeNull();
+    const worldEncoding = defaultRawEncoding('height_x0_y0.f32.raw');
+    // 32 × 64 Float32 samples would misleadingly fit a 64 × 64 UInt16 grid.
+    expect(suggestedRawSide(8192, 'uint16')).toBe(64);
+    expect(suggestedRawSide(8192, worldEncoding.sampleType)).toBeNull();
     expect(suggestedRawSide(0, 'uint16')).toBeNull();
     expect(suggestedRawSide(2050 ** 2 * 2, 'uint16')).toBeNull();
+  });
+
+  it('imports a square World RAW32 tile implicitly and honors an explicit encoding override', async () => {
+    const values = [-125.5, 0.25, 250.75, -0];
+    const buffer = new ArrayBuffer(values.length * 4);
+    const view = new DataView(buffer);
+    values.forEach((value, i) => view.setFloat32(i * 4, value, true));
+    const file = new File([buffer], 'height_x0_y0.f32.raw');
+    const raster = await importHeightRaster(file);
+    expect([raster.width, raster.height, raster.format]).toEqual([2, 2, 'f32le']);
+    expect(decodeSamples(raster)).toEqual(new Uint8Array(buffer));
+
+    const override = await importHeightRaster(file, {
+      width: 4, height: 2, sampleType: 'uint16', byteOrder: 'little',
+    });
+    expect([override.width, override.height, override.format]).toEqual([4, 2, 'u16le']);
+    expect(decodeSamples(override)).toEqual(new Uint8Array(buffer));
   });
 
   it.each(['little', 'big'] as const)('preserves rectangular UInt16 precision (%s endian)', async (byteOrder) => {

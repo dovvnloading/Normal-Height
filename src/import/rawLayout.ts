@@ -1,4 +1,9 @@
-import { checkRasterDimensions, MAX_PROJECT_RASTER_BYTES, MAX_RASTER_SIDE } from '../model/heightRaster';
+import {
+  checkRasterDimensions,
+  FLOAT32_LE_RAW_EXTENSION,
+  MAX_PROJECT_RASTER_BYTES,
+  MAX_RASTER_SIDE,
+} from '../model/heightRaster';
 
 export type RawSampleType = 'uint16' | 'float32';
 export type RawByteOrder = 'little' | 'big';
@@ -20,7 +25,11 @@ export function isRawHeightmap(name: string): boolean {
 /** Filename conventions are suggestions, not metadata embedded in a RAW file. */
 export function defaultRawEncoding(name: string): RawEncoding {
   return {
-    sampleType: /(?:\.r32|f32(?:le|be)\.raw)$/i.test(name) ? 'float32' : 'uint16',
+    sampleType:
+      name.toLowerCase().endsWith('.' + FLOAT32_LE_RAW_EXTENSION) ||
+      /(?:\.r32|f32(?:le|be)\.raw)$/i.test(name)
+        ? 'float32'
+        : 'uint16',
     byteOrder: /(?:f32be|u16be)\.raw$/i.test(name) ? 'big' : 'little',
   };
 }
