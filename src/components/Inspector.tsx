@@ -81,7 +81,13 @@ export function Inspector({
   const definition = node ? NODE_DEFINITIONS[node.kind] : null;
   const surface = resolveSurface(project.surface);
   const visibleParams =
-    node && definition ? definition.params.filter((p) => noiseParamVisible(node, p.key)) : [];
+    node && definition
+      ? definition.params.filter(
+          (p) =>
+            noiseParamVisible(node, p.key) &&
+            (p.key !== 'terrainSlopeStencil' || (!worldMode && node.params.mode === 'slope')),
+        )
+      : [];
   const sections = [...new Set(visibleParams.map((p) => p.section ?? 'Parameters'))];
   return (
     <aside className="inspector panel" aria-label="Parameter inspector">
@@ -214,7 +220,8 @@ export function Inspector({
                             }
                             value={
                               node.params[d.key] ??
-                              (node.kind === 'noise' && d.key === 'noiseModel'
+                              ((node.kind === 'noise' && d.key === 'noiseModel') ||
+                              (node.kind === 'mask' && d.key === 'terrainSlopeStencil')
                                 ? 'legacy'
                                 : d.default)
                             }

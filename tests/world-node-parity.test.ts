@@ -4,6 +4,9 @@ import { encodeSamples, type HeightRaster } from '../src/model/heightRaster';
 import type { TerrainNode, TerrainProject } from '../src/model/types';
 import { COAST_DEFAULTS, shapeCoast } from '../src/engine/coast';
 import { sampleImportedHeight } from '../src/engine/heightImport';
+import { evaluateGraph } from '../src/engine';
+import { createNode } from '../src/model/registry';
+import { parseProject } from '../src/model/project';
 import {
   describeWorldGraph,
   generateWorldRegion,
@@ -187,6 +190,103 @@ describe('World original-raster sources', () => {
     world.domain.boundary = 'periodic';
     expect(describeWorldGraph(project, world).capability.reason).toMatch(/opposite borders/);
     expect(describeWorldGraph(project, world).capability.supported).toBe(false);
+  });
+});
+
+describe('physical slope-mask boundary stencils', () => {
+  const plane = (riseX: number, riseZ: number) =>
+    scene(raster(2, 2, [0, riseX, riseZ, riseX + riseZ], 'f32le'));
+
+  function addSlopeMask(project: TerrainProject) {
+    const mask = createNode('mask', { x: 150, y: 0 }, 'slope');
+    Object.assign(mask.params, { mode: 'slope', low: 0.4, high: 0.6, softness: 0.02 });
+    project.graph.nodes.splice(1, 0, mask);
+    project.graph.edges = [
+      { id: 'source-mask', source: 'source', target: 'slope' },
+      { id: 'mask-output', source: 'slope', target: 'out' },
+    ];
+    return mask;
+  }
+
+  it.each(['open', 'closed'] as const)(
+    'selects every sample of a 45-degree planar ramp on %s boundaries',
+    async (boundary) => {
+      const width = 100,
+        depth = 160;
+      // East, south, and diagonal slopes all have gradient magnitude one.
+      for (const [gx, gz] of [[1, 0], [0, -1], [0.6, 0.8]]) {
+        const project = plane(width * gx, depth * gz);
+        const mask = addSlopeMask(project);
+        // World always uses the corrected stencil, even for migrated nodes.
+        mask.params.terrainSlopeStencil = 'legacy';
+        const world = definition(project);
+        Object.assign(world.domain, { width, depth, heightScale: 100, boundary });
+        const full = await assertStitches(project, world);
+        expect(full.heights.every((value) => value === 1)).toBe(true);
+        expect(full.stages.find((stage) => stage.nodeId === mask.id)?.algorithmVersion).toBe(
+          'world-2/mask/physical-slope',
+        );
+        for (const [samplesX, samplesZ] of [[17, 23], [101, 81]]) {
+          const dense = await generateWorldRegion(project, world, {
+            ...whole(world),
+            samplesX,
+            samplesZ,
+          });
+          expect(dense.heights.every((value) => value === 1)).toBe(true);
+        }
+      }
+    },
+  );
+
+  it('matches analytical partial-stencil weights instead of merely saturating the mask', async () => {
+    const project = plane(100, 0);
+    const mask = addSlopeMask(project);
+    Object.assign(mask.params, { low: 0.5, high: 0.9, softness: 0.1 });
+    const world = definition(project);
+    Object.assign(world.domain, { width: 100, depth: 160, heightScale: 100 });
+    const result = await generateWorldRegion(project, world, {
+      ...whole(world),
+      samplesX: 101,
+      samplesZ: 81,
+    });
+    // atan(1)/(pi/2) == 0.5, exactly midway through the lower smoothstep.
+    for (const value of result.heights) expect(value).toBeCloseTo(0.5, 4);
+    const crop = await generateWorldRegion(project, world, {
+      startX: 0.25,
+      startZ: 0.25,
+      cellsX: 8,
+      cellsZ: 8,
+      samplesX: 9,
+      samplesZ: 9,
+    });
+    for (const value of crop.heights) expect(value).toBeCloseTo(0.5, 4);
+    mask.params.invert = true;
+    const inverted = await generateWorldRegion(project, world, whole(world));
+    for (const value of inverted.heights) expect(value).toBeCloseTo(0.5, 4);
+  });
+
+  it('preserves unversioned Terrain output and round-trips an explicit physical upgrade', () => {
+    const project = plane(1000, 0);
+    const mask = addSlopeMask(project);
+    expect(mask.params.terrainSlopeStencil).toBe('physical');
+    const corrected = evaluateGraph(project, { resolution: 65 }).field.height;
+    expect(corrected.every((value) => value === 1)).toBe(true);
+    delete mask.params.terrainSlopeStencil;
+    const legacy = evaluateGraph(project, { resolution: 65 }).field.height;
+    for (let y = 0; y < 65; y++) {
+      expect(legacy[y * 65]).toBe(0);
+      expect(legacy[y * 65 + 64]).toBe(0);
+      expect(legacy[y * 65 + 32]).toBe(1);
+    }
+    const restored = parseProject(JSON.parse(JSON.stringify(project)));
+    const restoredMask = restored.graph.nodes.find((item) => item.id === mask.id)!;
+    expect(restoredMask.params.terrainSlopeStencil).toBe('legacy');
+    expect(evaluateGraph(restored, { resolution: 65 }).field.height).toEqual(legacy);
+    restoredMask.params.terrainSlopeStencil = 'physical';
+    const upgraded = parseProject(JSON.parse(JSON.stringify(restored)));
+    expect(evaluateGraph(upgraded, { resolution: 65 }).field.height).toEqual(corrected);
+    restoredMask.params.terrainSlopeStencil = 'unknown';
+    expect(() => parseProject(restored)).toThrow(/Terrain boundary slope/);
   });
 });
 

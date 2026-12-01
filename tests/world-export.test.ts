@@ -574,6 +574,50 @@ describe('World export contracts', () => {
       }
     }
   });
+  it('encodes a uniform physical slope mask at all true boundaries and internal tile borders', async () => {
+    const value = options();
+    const source = createNode('heightImport', { x: 0, y: 0 }, 'plane');
+    const data = new Uint8Array(16);
+    const view = new DataView(data.buffer);
+    [0, 60, 128, 188].forEach((height, i) => view.setFloat32(i * 4, height, true));
+    source.raster = {
+      name: '45-degree plane',
+      width: 2,
+      height: 2,
+      format: 'f32le',
+      data: encodeSamples(data),
+    };
+    const output = createNode('output', { x: 300, y: 0 }, 'out');
+    const mask = createNode('mask', { x: 150, y: 150 }, 'slope');
+    Object.assign(mask.params, { mode: 'slope', low: 0.4, high: 0.6, softness: 0.02 });
+    value.project.graph = {
+      nodes: [source, output, mask],
+      edges: [
+        { id: 'height', source: source.id, target: output.id },
+        { id: 'slope', source: source.id, target: mask.id },
+      ],
+    };
+    Object.assign(value.world.domain, { width: 100, depth: 160, heightScale: 100 });
+    value.masks = [{ nodeId: mask.id, name: 'Physical slope' }];
+    value.maps = ['slope'];
+    for (const region of [
+      undefined,
+      { startX: 0, startZ: 0, cellsX: 32.5, cellsZ: 24.5 },
+    ]) {
+      const { files, manifest } = await collect({ ...value, region });
+      expect(manifest.tiles.length).toBeGreaterThan(1);
+      expect(manifest.maskStages['physical-slope'].at(-1)?.algorithmVersion).toBe(
+        'world-2/mask/physical-slope',
+      );
+      for (const tile of manifest.tiles) {
+        const entry = tile.files.find((file) => file.map === 'mask:physical-slope')!;
+        const decoded = png(files[entry.path]);
+        expect([decoded.width, decoded.height]).toEqual(tile.samples);
+        expect(decoded.bytesPerPixel).toBe(2);
+        expect(decoded.pixels.every((byte) => byte === 255)).toBe(true);
+      }
+    }
+  });
   it('keeps region exports in the same world frame and gathers normal context outside the ROI', async () => {
     const value = {
       ...options(),

@@ -189,7 +189,7 @@ describe('bounded, rebuildable world region storage', () => {
     const result = region();
     storage.inject({
       key: 'old',
-      version: 'world-region-cpu-3/genesis-1',
+      version: 'world-region-cpu-4/genesis-1',
       result,
       checksum: regionChecksum(result),
       bytes: regionBytes('old', result),

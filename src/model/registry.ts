@@ -868,6 +868,19 @@ export const NODE_DEFINITIONS: Record<NodeKind, NodeDefinition> = {
         ],
         section: 'Selection',
       },
+      {
+        key: 'terrainSlopeStencil',
+        label: 'Terrain boundary slope',
+        type: 'select',
+        default: 'physical',
+        options: [
+          { value: 'physical', label: 'Physical (corrected)' },
+          { value: 'legacy', label: 'Legacy (preserve appearance)' },
+        ],
+        description:
+          'Original square Terrain only: physical differences use actual neighbor spacing at the border. Legacy keeps the saved half-gradient response. World always uses physical slope.',
+        section: 'Selection',
+      },
       range(
         'low',
         'Lower threshold',

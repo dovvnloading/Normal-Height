@@ -80,7 +80,21 @@ remain identical.
 
 Native pointwise/local stages include Studio noise, blend, remap, terrace,
 original imported rasters, height/slope masks, named mask outputs and bounded warp. Slope and warp query upstream context across
-internal tile boundaries. Legacy mountains/noise are evaluated once over the
+internal tile boundaries. World slope masks use the actual clamped physical
+neighbor separation at open/closed outer boundaries, and the unwrapped
+centered spacing across periodic boundaries. A planar ramp therefore has
+uniform physical slope through the true edges and corners. Slope-mask stage
+provenance is `world-2/mask/physical-slope`; old rebuildable region-cache entries
+are invalidated (cache version 5), including downstream results.
+
+Legacy square Terrain masks created before this correction retain their original
+border behavior via the saved `terrainSlopeStencil: "legacy"` parameter. New
+Terrain masks default to `"physical"`; existing ones can opt in through the
+**Terrain boundary slope** inspector control, an ordinary undoable graph edit.
+World always uses physical slope regardless of this Terrain-only compatibility
+setting. Existing World slope-mask border weights are corrected when rebuilt.
+
+Legacy mountains/noise are evaluated once over the
 authored domain. Hydraulic, thermal and spline operations use one bounded
 whole-domain reference; the solver displacement is reconstructed over the
 native incoming field. They never independently erode each output tile.

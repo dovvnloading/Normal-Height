@@ -85,8 +85,10 @@ export function describeWorldGraph(
     if (node.kind === 'maskOutput')
       reason =
         'Named scalar output clamped to its fixed linear 0–1 range; independent of per-tile extrema and bypass state.';
-    if (node.kind === 'mask' && node.params.mode === 'slope')
-      reason = 'Physical central differences query the upstream field beyond internal tile edges.';
+    const physicalSlope = node.kind === 'mask' && node.params.mode === 'slope' && !node.bypassed;
+    if (physicalSlope)
+      reason =
+        'Physical slope queries cross internal tile edges, shorten the stencil at open/closed boundaries, and retain centered spacing across periodic wraps.';
     if (node.kind === 'warp')
       reason =
         'Bounded world-space displacement queries the same upstream field across tile boundaries.';
@@ -102,7 +104,9 @@ export function describeWorldGraph(
       algorithmVersion:
         global && layeredHydraulic
           ? `world-2/hydraulic/${['fluid', 'hybrid'].includes(method) ? method : 'landscape'}`
-          : `world-1/${node.kind}/${node.params.noiseModel ?? 'reference'}`,
+          : physicalSlope
+            ? 'world-2/mask/physical-slope'
+            : `world-1/${node.kind}/${node.params.noiseModel ?? 'reference'}`,
       samplesX: global ? simulation : d.cellsX + 1,
       samplesZ: global ? simulation : d.cellsZ + 1,
       spacingX: d.width / (global ? simulation - 1 : d.cellsX),

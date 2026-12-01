@@ -163,7 +163,7 @@ relief against the reference, not its Flow mask or material textures.
 - **Mountain range generator:** direction, width, relief, sharpness, fractal detail, and distortion. Profiles include connected alpine ranges, broad massifs, volcanic calderas, and badlands.
 - **Noise Studio v3:** 14 base generators, 10 fractal modes, independently seeded domain distortion, physical feature sizes, editable remap curves, and 18 artist presets. The original 12 noise families remain available as versioned compatibility choices.
 - **Shaping nodes:** domain warp, terrace, and height remap.
-- **Combination nodes:** blend fields with mix/add/multiply/min/max operations and optional masks; height and slope masks can also limit hydraulic erosion.
+- **Combination nodes:** blend fields with mix/add/multiply/min/max operations and optional masks; height and slope masks can also limit hydraulic erosion. New slope masks use physical neighbor spacing at the outer border; older square Terrain masks keep their saved appearance until **Terrain boundary slope** is switched to Physical (corrected). World slope masks always use the corrected physical stencil.
 - **Reproducible seeds:** project-linked or independent Studio seeds, optional seed names, resolved stream locks, and separate warp seeds. Explore nine variations, bookmark looks, and restore recent choices. Moving or reordering nodes does not change the random streams.
 - **Editable landscape graphs:** regional uplands, mountains, badlands, calderas, coastal islands, spline-enabled highlands, and three Studio examples for ridges, dunes, and crater fields.
 

@@ -658,21 +658,24 @@ export function evaluateGraph(
           field.height = new Float32Array(length);
           const spacing = Math.max(1, Number(project.worldSize) || 4000) / (n - 1),
             vertical = Math.max(1, Number(project.heightScale) || 1800);
+          // Saved, unversioned Terrain masks retain their original edge
+          // response; new masks explicitly opt into the physical stencil.
+          const physicalSlope = node.params.terrainSlopeStencil === 'physical';
           for (let y = 0; y < n; y++)
             for (let x = 0; x < n; x++) {
               const i = y * n + x;
               let value = input.height[i];
               if (mode === 'slope') {
+                const left = Math.max(0, x - 1),
+                  right = Math.min(n - 1, x + 1),
+                  north = Math.max(0, y - 1),
+                  south = Math.min(n - 1, y + 1);
                 const dx =
-                  ((input.height[y * n + Math.min(n - 1, x + 1)] -
-                    input.height[y * n + Math.max(0, x - 1)]) *
-                    vertical) /
-                  (spacing * 2);
+                  ((input.height[y * n + right] - input.height[y * n + left]) * vertical) /
+                  (spacing * (physicalSlope ? right - left : 2));
                 const dy =
-                  ((input.height[Math.min(n - 1, y + 1) * n + x] -
-                    input.height[Math.max(0, y - 1) * n + x]) *
-                    vertical) /
-                  (spacing * 2);
+                  ((input.height[south * n + x] - input.height[north * n + x]) * vertical) /
+                  (spacing * (physicalSlope ? south - north : 2));
                 value = Math.atan(Math.hypot(dx, dy)) / (Math.PI / 2);
               }
               const selected =
