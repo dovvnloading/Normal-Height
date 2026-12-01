@@ -659,11 +659,31 @@ export function* adaptiveTerrainGeometrySteps(
     const right = tx < tiles - 1 && tileAt(tx + 1, ty) !== s;
     const top = ty > 0 && tileAt(tx, ty - 1) !== s;
     const bottom = ty < tiles - 1 && tileAt(tx, ty + 1) !== s;
+    // A mixed edge outside this tile can meet it at a corner. If neither
+    // incident edge is mixed, the diagonal tile alone determines whether
+    // that corner touches a mixed edge. Otherwise the local edge already
+    // supplies the nearest distance. At the world boundary there is no
+    // imaginary neighbour.
+    const topLeft = !left && !top && tx > 0 && ty > 0 && tileAt(tx - 1, ty - 1) !== s;
+    const topRight = !right && !top && tx < tiles - 1 && ty > 0 && tileAt(tx + 1, ty - 1) !== s;
+    const bottomLeft = !left && !bottom && tx > 0 && ty < tiles - 1 && tileAt(tx - 1, ty + 1) !== s;
+    const bottomRight = !right && !bottom && tx < tiles - 1 && ty < tiles - 1 &&
+      tileAt(tx + 1, ty + 1) !== s;
+    const hasJunction = topLeft || topRight || bottomLeft || bottomRight;
     for (let y = 0; y <= s; y++) {
+      const rowEdge = Math.min(2, top ? y : 2, bottom ? s - y : 2);
       for (let x = 0; x <= s; x++) {
-        // A mixed-LOD seam has a single shared edge normal (the source normal).
-        const edge = Math.min(left ? x : s, right ? s - x : s, top ? y : s, bottom ? s - y : s);
-        const gain = Math.min(1, edge * 0.5) / spacing;
+        // Distance to the union of mixed edges, capped at two vertex
+        // spacings. On an equal-LOD boundary both emitters use the same
+        // lattice stencil and distance, including at a mixed junction.
+        let edge = Math.min(rowEdge, left ? x : 2, right ? s - x : 2);
+        if (hasJunction && edge > 0) {
+          if (topLeft && x < 2 && y < 2) edge = Math.min(edge, Math.hypot(x, y));
+          if (topRight && s - x < 2 && y < 2) edge = Math.min(edge, Math.hypot(s - x, y));
+          if (bottomLeft && x < 2 && s - y < 2) edge = Math.min(edge, Math.hypot(x, s - y));
+          if (bottomRight && s - x < 2 && s - y < 2) edge = Math.min(edge, Math.hypot(s - x, s - y));
+        }
+        const gain = edge * 0.5 / spacing;
         const i = (y + 1) * stride + x + 1, k = start + y * (s + 1) + x;
         const spanX = (tx * s + x === 0 || tx * s + x === across) ? 1 : 2;
         const spanZ = (ty * s + y === 0 || ty * s + y === across) ? 1 : 2;
