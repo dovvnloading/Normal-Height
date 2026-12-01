@@ -4,7 +4,8 @@ import { isGenesisReport } from '../genesis/report';
 import { canonical } from '../plan/graph';
 
 /** Change whenever world sampling or the stored field contract changes. */
-export const WORLD_REGION_CACHE_VERSION = 'world-region-cpu-4/genesis-1';
+// Slope-mask fields and all downstream fields changed at nonperiodic edges.
+export const WORLD_REGION_CACHE_VERSION = 'world-region-cpu-5/genesis-1';
 export const REGION_CHANNELS = ['heights', 'flow', 'wear', 'deposition'] as const;
 const encoder = new TextEncoder();
 const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {

@@ -619,19 +619,28 @@ export async function prepareWorldEvaluation(
           const low = number(node, 'low', 0.25, 0, 1),
             high = Math.max(low, number(node, 'high', 0.7, 0, 1)),
             softness = number(node, 'softness', 0.15, 0.001, 1);
+          const periodic = d.boundary === 'periodic';
           samplers.set(node.id, (x, z, dx, dz) => {
             const left = bounded(x - dx, z),
               right = bounded(x + dx, z),
               north = bounded(x, z - dz),
               south = bounded(x, z + dz);
+            // At a true nonperiodic boundary, clamping shortens the physical
+            // stencil. A wrapped stencil instead retains its unwrapped span.
+            const spanX = periodic ? 2 * dx : right.x - left.x;
+            const spanZ = periodic ? 2 * dz : south.z - north.z;
             const gx =
-              ((primary(right.x, right.z, dx, dz)[0] - primary(left.x, left.z, dx, dz)[0]) *
-                d.heightScale) /
-              (2 * dx);
+              spanX > 0
+                ? ((primary(right.x, right.z, dx, dz)[0] - primary(left.x, left.z, dx, dz)[0]) *
+                    d.heightScale) /
+                  spanX
+                : 0;
             const gz =
-              ((primary(south.x, south.z, dx, dz)[0] - primary(north.x, north.z, dx, dz)[0]) *
-                d.heightScale) /
-              (2 * dz);
+              spanZ > 0
+                ? ((primary(south.x, south.z, dx, dz)[0] - primary(north.x, north.z, dx, dz)[0]) *
+                    d.heightScale) /
+                  spanZ
+                : 0;
             const slope = Math.atan(Math.hypot(gx, gz)) / (Math.PI / 2),
               a = primary(x, z, dx, dz);
             const selected =

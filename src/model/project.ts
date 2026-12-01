@@ -89,6 +89,10 @@ export function parseProject(raw: unknown): TerrainProject {
     // Missing version means an older procedural noise node. Preserve its
     // exact seeded appearance instead of silently opting it into new math.
     if (kind === 'noise' && params.noiseModel === undefined) clean.params.noiseModel = 'legacy';
+    // Preserve the original Terrain workspace for older saved masks,
+    // including height masks that may later be switched to slope mode.
+    if (kind === 'mask' && params.terrainSlopeStencil === undefined)
+      clean.params.terrainSlopeStencil = 'legacy';
     if (studio) Object.assign(clean.params, resolveStudioSettings(clean.params));
     if (kind === 'heightImport' && n.raster !== undefined) {
       clean.raster = parseHeightRaster(n.raster, remainingRasterBytes);

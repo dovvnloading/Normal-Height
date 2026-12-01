@@ -306,6 +306,46 @@ describe('native World sampling', () => {
         output.heights[z * output.width + output.width - 1],
       );
   });
+  it('uses the centered physical spacing across periodic seams', async () => {
+    const scene = project([
+      node('slope', 'mask', { mode: 'slope', low: 0.25, high: 0.75, softness: 0.2 }),
+    ]);
+    const world = definition(scene);
+    Object.assign(world.domain, {
+      originX: 0,
+      originZ: 0,
+      width: 64,
+      depth: 96,
+      cellsX: 32,
+      cellsZ: 32,
+      heightScale: 30,
+      boundary: 'periodic',
+    });
+    const grid = whole(world);
+    const source = await generateWorldRegion(scene, world, grid, { previewNodeId: 'source' });
+    const mask = await generateWorldRegion(scene, world, grid);
+    const periodX = source.width - 1,
+      periodZ = source.height - 1;
+    const sample = (x: number, z: number) =>
+      source.heights[((z + periodZ) % periodZ) * source.width + ((x + periodX) % periodX)];
+    const smooth = (lo: number, hi: number, value: number) => {
+      const t = Math.max(0, Math.min(1, (value - lo) / (hi - lo)));
+      return t * t * (3 - 2 * t);
+    };
+    let min = 1,
+      max = 0;
+    for (let z = 0; z <= periodZ; z++)
+      for (let x = 0; x <= periodX; x++) {
+        const gx = ((sample(x + 1, z) - sample(x - 1, z)) * 30) / 4;
+        const gz = ((sample(x, z + 1) - sample(x, z - 1)) * 30) / 6;
+        const slope = Math.atan(Math.hypot(gx, gz)) / (Math.PI / 2);
+        const expected = smooth(0.05, 0.45, slope) * (1 - smooth(0.55, 0.95, slope));
+        expect(mask.heights[z * mask.width + x]).toBeCloseTo(expected, 6);
+        min = Math.min(min, expected);
+        max = Math.max(max, expected);
+      }
+    expect(max - min).toBeGreaterThan(0.1);
+  });
   it('returns independent snapshots, rejects oversized allocation, and cancels atomically', async () => {
     const scene = project(),
       world = definition(scene),
