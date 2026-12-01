@@ -125,6 +125,59 @@ try {
     );
     process.stdout.write(`Verified ${destination}\n`);
   }
+  // Exercise both derived tile and derived region origins beyond the
+  // authored 1e12 m limit, with non-binary sample spacing in a crop.
+  const farWorld = {
+    ...world,
+    genesis: { ...world.genesis, enabled: false },
+    domain: {
+      ...world.domain,
+      width: 1000,
+      depth: 641,
+      cellsX: 64,
+      cellsZ: 64,
+      originX: 1e12,
+      originZ: 1e12,
+    },
+  };
+  const farProject = parseProject({ ...project, name: 'Far-origin lattice', world: farWorld });
+  const farInput = resolve(output, 'far-origin-world.nhterrain.json');
+  await writeFile(farInput, serializeProjectFile(farProject));
+  for (const [name, region] of [
+    ['far-origin-full', []],
+    ['far-origin-crop', ['--region', '13.25,9.5,50.75,54.5']],
+  ]) {
+    const destination = resolve(output, `world-${name}.zip`);
+    const result = spawnSync(
+      process.execPath,
+      [
+        resolve(root, 'scripts/nh.mjs'),
+        'build',
+        farInput,
+        '--out',
+        destination,
+        '--samples',
+        '33x25',
+        '--format',
+        'raw32',
+        '--tile-intervals',
+        '16',
+        ...region,
+        '--force',
+        '--json',
+      ],
+      { cwd: root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 },
+    );
+    if (result.status !== 0)
+      throw new Error(result.stderr || result.stdout || `CLI build failed: ${name}`);
+    const report = JSON.parse(result.stdout.trim());
+    if (!report.ok) throw new Error(`CLI rejected ${name}: ${result.stdout}`);
+    await writeFile(
+      resolve(output, `build-${name}.json`),
+      JSON.stringify(report, null, 2) + '\n',
+    );
+    process.stdout.write(`Verified ${destination}\n`);
+  }
   // Use a supported procedural source, not an imported raster: the World
   // engine intentionally rejects imported rasters in periodic domains.
   // Keep moderate physical slopes so this fixture isolates stencil behavior
