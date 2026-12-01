@@ -1,5 +1,6 @@
 import { describeWorldGraph } from '../engine/world/capabilities';
 import {
+  assertWorldExportGraph,
   checkWorldExportBudget,
   estimateWorldExport,
   type WorldExportEstimate,
@@ -49,20 +50,7 @@ export function worldExportSamplesZ(
 /** All capability and budget checks happen before a picker or worker is opened. */
 export function preflightWorldExport(options: WorldExportOptions): WorldExportEstimate {
   const estimate = estimateWorldExport(options);
-  const { capability } = describeWorldGraph(options.project, options.world);
-  if (!capability.supported)
-    throw new Error(capability.reason || 'This graph cannot be exported as a world.');
-  for (const mask of options.masks ?? []) {
-    const { capability: maskCapability } = describeWorldGraph(
-      options.project,
-      options.world,
-      mask.nodeId,
-    );
-    if (!maskCapability.supported)
-      throw new Error(
-        `${mask.name}: ${maskCapability.reason || 'This mask cannot be evaluated in world coordinates.'}`,
-      );
-  }
+  assertWorldExportGraph(options);
   checkWorldExportBudget(options);
   if (options.sink !== 'file' && estimate.archiveBytes > WORLD_DOWNLOAD_LIMIT_BYTES)
     throw new Error(

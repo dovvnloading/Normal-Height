@@ -11,6 +11,7 @@ import { createNode } from '../src/model/registry';
 import { STUDIO_DEFAULTS } from '../src/model/noiseStudio';
 import { createWorldDefinition } from '../src/model/world';
 import { serializeProjectFile } from '../src/model/projectStorage';
+import type { TerrainProject } from '../src/model/types';
 
 let directory: string;
 let projectPath: string;
@@ -89,6 +90,48 @@ describe('production CLI', () => {
     expect(inspection.result.result.world.domain).toMatchObject({ width: 1400, depth: 800 });
     expect(inspection.result.result.stages.length).toBeGreaterThan(0);
     expect(inspection.stderr).toBe('');
+  });
+
+  it('shares execution readiness diagnostics and rejects selected masks before creating output', async () => {
+    const project = JSON.parse(await readFile(projectPath, 'utf8')) as TerrainProject;
+    const invalidPath = join(directory, 'incomplete-graph.nhterrain.json');
+    const edge = project.graph.edges.pop()!;
+    const output = project.graph.nodes.find((node) => node.kind === 'output')!;
+    const reason = `Connect a height input to “${output.label}”.`;
+    await writeFile(invalidPath, serializeProjectFile(project));
+    const inspection = await invoke(['inspect', invalidPath, '--json']);
+    expect(inspection.code).toBe(0);
+    expect(inspection.result.result).toMatchObject({
+      buildable: false,
+      errors: [reason],
+      capability: { supported: false, reason },
+    });
+    const validation = await invoke(['validate', invalidPath, '--json']);
+    expect(validation.code).toBe(1);
+    expect(validation.result.error.message).toBe(reason);
+
+    project.graph.edges.push(edge);
+    const mask = createNode('maskOutput', { x: 200, y: 200 }, 'unfinished-mask');
+    project.graph.nodes.push(mask);
+    await writeFile(invalidPath, serializeProjectFile(project));
+    expect((await invoke(['validate', invalidPath, '--json'])).code).toBe(0);
+    const destination = join(directory, 'invalid-mask-delivery', 'world.zip');
+    const build = await invoke([
+      'build',
+      invalidPath,
+      '--out',
+      destination,
+      '--samples',
+      '17',
+      '--mask',
+      'unfinished-mask:Coverage',
+      '--json',
+    ]);
+    expect(build.code).toBe(1);
+    expect(build.result.error.message).toBe(
+      `Coverage: Connect a height input to “${mask.label}”.`,
+    );
+    expect(await readdir(directory)).not.toContain('invalid-mask-delivery');
   });
 
   it('honors cancellation received while validate or inspect is reading the project', async () => {

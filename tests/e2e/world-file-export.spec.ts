@@ -130,7 +130,7 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-async function openExport(page: Page, duplicateMasks = false) {
+async function openExport(page: Page, duplicateMasks = false, incompleteMask = false) {
   const source = createNode('noise', { x: 0, y: 0 }, 'file-source');
   source.params = {
     ...STUDIO_DEFAULTS,
@@ -163,18 +163,19 @@ async function openExport(page: Page, duplicateMasks = false) {
       ],
     },
   };
-  if (duplicateMasks) {
-    for (const id of ['mask-one', 'mask-two']) {
+  if (duplicateMasks || incompleteMask) {
+    for (const id of duplicateMasks ? ['mask-one', 'mask-two'] : ['mask-one']) {
       const mask = createNode('mask', { x: 260, y: 200 }, id);
       mask.label = 'Coverage';
       project.graph.nodes.push(mask);
-      project.graph.edges.push({
-        id,
-        source: source.id,
-        target: id,
-        sourceHandle: 'height',
-        targetHandle: 'in',
-      });
+      if (!incompleteMask)
+        project.graph.edges.push({
+          id,
+          source: source.id,
+          target: id,
+          sourceHandle: 'height',
+          targetHandle: 'in',
+        });
     }
   }
   project.world = createWorldDefinition(project);
@@ -228,6 +229,32 @@ test('invalid file exports are rejected before the picker and a corrected reques
   await expect(
     dialog.getByText('Export cancelled. Your world is unchanged.', { exact: true }),
   ).toBeVisible();
+  await expect(save).toBeEnabled();
+});
+
+test('an unfinished selected mask blocks both delivery actions without starting export work', async ({
+  page,
+}) => {
+  let exportWorkers = 0;
+  page.on('worker', (worker) => {
+    if (worker.url().includes('worldExport')) exportWorkers++;
+  });
+  const dialog = await openExport(page, false, true);
+  const mask = dialog.getByLabel('Mask: Coverage', { exact: true });
+  const download = dialog.getByRole('button', { name: 'Download world package', exact: true });
+  const save = dialog.getByRole('button', { name: 'Save directly to file', exact: true });
+  await expect(download).toBeEnabled();
+  await expect(save).toBeEnabled();
+  await mask.check();
+  await expect(download).toBeDisabled();
+  await expect(save).toBeDisabled();
+  await expect(
+    dialog.getByText('Coverage: Connect a height input to “Coverage”.', { exact: true }).first(),
+  ).toBeVisible();
+  expect(await page.evaluate(() => (window as ProbeWindow).__worldFileSink.pickerCalls)).toBe(0);
+  expect(exportWorkers).toBe(0);
+  await mask.uncheck();
+  await expect(download).toBeEnabled();
   await expect(save).toBeEnabled();
 });
 

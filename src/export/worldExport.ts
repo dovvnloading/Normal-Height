@@ -1,5 +1,6 @@
 import { strToU8, Zip, ZipPassThrough, zlibSync } from 'fflate';
 import { prepareWorldEvaluation } from '../engine/world';
+import { describeWorldGraph } from '../engine/world/capabilities';
 import type { WorldRegionResult, WorldSampleGrid, WorldStageReport } from '../engine/world/types';
 import { estimateWorldPreparation, WORLD_PREPARATION_BUDGET_MESSAGE } from '../engine/world/memory';
 import { slug } from '../model/project';
@@ -416,6 +417,24 @@ export function estimateWorldExport(options: WorldExportOptions): WorldExportEst
     budgetBytes,
   };
 }
+/** Check every delivery target before starting work or opening a sink. */
+export function assertWorldExportGraph(options: WorldExportOptions): void {
+  const { capability } = describeWorldGraph(options.project, options.world);
+  if (!capability.supported)
+    throw new Error(capability.reason || 'This graph cannot be exported as a world.');
+  for (const mask of options.masks ?? []) {
+    const { capability: maskCapability } = describeWorldGraph(
+      options.project,
+      options.world,
+      mask.nodeId,
+    );
+    if (!maskCapability.supported)
+      throw new Error(
+        `${mask.name}: ${maskCapability.reason || 'This mask cannot be evaluated in world coordinates.'}`,
+      );
+  }
+}
+
 export function checkWorldExportBudget(options: WorldExportOptions): WorldExportEstimate {
   const estimate = estimateWorldExport(options);
   if (!estimateWorldPreparation(options.project, options.world).supported)
@@ -573,8 +592,9 @@ export async function streamWorldExport(
   // Capture a stable project before the first asynchronous evaluation. Callers
   // cannot change the authored graph halfway through a multi-tile package.
   options = structuredClone(options);
-  const memory = checkWorldExportBudget(options),
-    tiles = tileList(options, memory.tileIntervals),
+  const memory = checkWorldExportBudget(options);
+  assertWorldExportGraph(options);
+  const tiles = tileList(options, memory.tileIntervals),
     maps = mapsFor(options);
   const materials = maps.filter(isWorldMaterialMap);
   const projectJSON = serializeProjectFile(exportProject(options));
