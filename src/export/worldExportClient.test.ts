@@ -501,6 +501,43 @@ describe('World package lifecycle', () => {
     expect(h.client.busy).toBe(false);
   });
 
+  it.each(['memory', 'file'] as const)(
+    'rejects incomplete active graphs and selected masks before starting a %s export',
+    (sink) => {
+      const h = harness();
+      const request = options();
+      const edge = request.project.graph.edges.pop()!;
+      const output = request.project.graph.nodes[1];
+      h.client.start(request, sink);
+      expect(h.last()).toMatchObject({
+        status: 'error',
+        message: `Connect a height input to “${output.label}”.`,
+        bytes: 0,
+      });
+      request.project.graph.edges.push(edge);
+      const mask = createNode('mask', { x: 300, y: 200 }, 'unfinished-mask');
+      request.project.graph.nodes.push(mask);
+      request.masks = [{ nodeId: mask.id, name: 'Coverage' }];
+      h.client.start(request, sink);
+      expect(h.last()).toMatchObject({
+        status: 'error',
+        message: `Coverage: Connect a height input to “${mask.label}”.`,
+        bytes: 0,
+      });
+      expect(h.pickers).toHaveLength(0);
+      expect(h.workers).toHaveLength(0);
+      expect(h.downloads).toHaveLength(0);
+      expect(h.client.busy).toBe(false);
+      expect(h.states.every((state) => state.status === 'error')).toBe(true);
+      request.masks = [];
+      h.client.start(request, sink);
+      expect(h.client.busy).toBe(true);
+      expect(h.pickers).toHaveLength(sink === 'file' ? 1 : 0);
+      expect(h.workers).toHaveLength(sink === 'memory' ? 1 : 0);
+      h.client.cancel();
+    },
+  );
+
   it('fails unreadable worker messages and out-of-order chunks without a corrupted download', async () => {
     for (const fault of ['unreadable', 'order'] as const) {
       const h = harness();

@@ -6,11 +6,11 @@ import { MAX_PROJECT_FILE_BYTES } from '../model/heightRaster';
 import { parseProject } from '../model/project';
 import { createWorldDefinition } from '../model/world';
 import { BUILD_INFO } from '../model/buildInfo';
-import { MAX_GRAPH_EDGES, MAX_GRAPH_NODES, primaryInputHandle } from '../model/graph';
-import { NODE_DEFINITIONS } from '../model/registry';
+import { MAX_GRAPH_EDGES, MAX_GRAPH_NODES } from '../model/graph';
 import { compileGraph } from '../engine/plan/graph';
-import { describeWorldGraph } from '../engine/world/capabilities';
-import { checkWorldExportBudget, streamWorldExport } from '../export/worldExport';
+import { describeWorldGraph, worldGraphReadinessErrors } from '../engine/world/capabilities';
+import { streamWorldExport } from '../export/worldExport';
+import { preflightWorldExport } from '../export/worldExportPlan';
 import type { WorldExportOptions, WorldExportMap } from '../export/worldExport';
 import type { TerrainProject } from '../model/types';
 import { verifyWorldArchive } from './archive';
@@ -180,29 +180,17 @@ async function readProject(path: string) {
 
 function analyze(project: TerrainProject) {
   const plan = compileGraph(project);
-  const errors: string[] = [];
-  for (const stage of plan.stages) {
-    const node = plan.byId.get(stage.nodeId)!;
-    if (node.kind === 'heightImport' && !node.raster)
-      errors.push(`Choose a heightmap for “${node.label}”.`);
-    if (
-      NODE_DEFINITIONS[node.kind].inputs.length &&
-      !stage.inputs.some((input) => input.port === primaryInputHandle(node))
-    )
-      errors.push(`Connect a height input to “${node.label}”.`);
-    if (
-      node.kind === 'blend' &&
-      !node.bypassed &&
-      !stage.inputs.some((input) => input.port === 'b')
-    )
-      errors.push(`Connect both A and B inputs to “${node.label}”.`);
-  }
+  const errors = worldGraphReadinessErrors(plan);
   const world = {
     ...(project.world ?? createWorldDefinition(project)),
     backend: 'cpu-reference' as const,
   };
   const description = describeWorldGraph(project, world);
-  if (!description.capability.supported && description.capability.reason)
+  if (
+    !description.capability.supported &&
+    description.capability.reason &&
+    !errors.includes(description.capability.reason)
+  )
     errors.push(description.capability.reason);
   return {
     name: project.name,
@@ -313,7 +301,7 @@ async function build(args: Arguments, project: TerrainProject, context: CLIConte
   const options = buildOptions(args, project);
   const analyzed = analyze({ ...project, version: 2, world: options.world });
   if (!analyzed.buildable) throw new Error(analyzed.errors.join(' '));
-  const estimate = checkWorldExportBudget(options);
+  const estimate = preflightWorldExport(options);
   context.signal?.throwIfAborted();
   await mkdir(dirname(destination), { recursive: true });
   const temporary = resolve(

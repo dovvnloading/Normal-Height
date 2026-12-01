@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { createNode } from '../model/registry';
 import type { TerrainProject } from '../model/types';
 import { createWorldDefinition } from '../model/world';
-import type { WorldExportOptions } from './worldExport';
+import { streamWorldExport, type WorldExportOptions } from './worldExport';
+import { validateGraph } from '../model/graph';
+import { describeWorldGraph } from '../engine/world/capabilities';
+import { prepareWorldEvaluation } from '../engine/world';
 import {
   planWorldExport,
   preflightWorldExport,
@@ -94,6 +97,117 @@ describe('World delivery preflight', () => {
     maskRequest.samplesX = maskRequest.samplesZ = 256;
     maskRequest.masks = [{ nodeId: 'missing', name: 'Missing' }];
     expect(planWorldExport(maskRequest).memory.error).toMatch(/existing mask/);
+  });
+
+  it('keeps unfinished graphs structurally valid but rejects missing active primary inputs', async () => {
+    for (const kind of ['output', 'remap', 'maskOutput'] as const) {
+      const request = options();
+      request.samplesX = request.samplesZ = 256;
+      const graph = request.project.graph;
+      const output = graph.nodes[1];
+      graph.edges = [];
+      const node = kind === 'output' ? output : createNode(kind, { x: 150, y: 0 }, 'unfinished');
+      node.label = `Unfinished ${kind}`;
+      if (kind !== 'output') {
+        graph.nodes.push(node);
+        graph.edges.push({ id: 'to-output', source: node.id, target: output.id });
+      }
+      expect(validateGraph(graph)).toBeNull();
+      const reason = `Connect a height input to “${node.label}”.`;
+      expect(describeWorldGraph(request.project, request.world).capability).toMatchObject({
+        supported: false,
+        reason,
+      });
+      const plan = planWorldExport(request);
+      for (const sink of [plan.memory, plan.file]) {
+        expect(sink.error).toBe(reason);
+        expect(sink.smallerSamples).toBeNull();
+      }
+      await expect(prepareWorldEvaluation(request.project, request.world)).rejects.toThrow(reason);
+    }
+  });
+
+  it.each(['a', 'b', 'neither'] as const)('rejects an active Blend missing %s', (missing) => {
+    const request = options();
+    request.samplesX = request.samplesZ = 256;
+    const graph = request.project.graph;
+    const [source, output] = graph.nodes;
+    const blend = createNode('blend', { x: 150, y: 0 }, 'blend');
+    blend.label = 'Incomplete blend';
+    graph.nodes.push(blend);
+    graph.edges = [{ id: 'out', source: blend.id, target: output.id }];
+    for (const port of ['a', 'b'] as const)
+      if (missing !== port && missing !== 'neither')
+        graph.edges.push({ id: port, source: source.id, target: blend.id, targetHandle: port });
+    expect(validateGraph(graph)).toBeNull();
+    expect(() => preflightWorldExport(request)).toThrow(
+      'Connect both A and B inputs to “Incomplete blend”.',
+    );
+  });
+
+  it('ignores unfinished unused and bypassed secondary branches, but requires Blend A', () => {
+    const request = options();
+    request.samplesX = request.samplesZ = 256;
+    const graph = request.project.graph;
+    const [source, output] = graph.nodes;
+    const blend = createNode('blend', { x: 150, y: 0 }, 'blend');
+    blend.bypassed = true;
+    const unused = createNode('remap', { x: 0, y: 200 }, 'unused');
+    graph.nodes.push(blend, unused);
+    graph.edges = [
+      { id: 'a', source: source.id, target: blend.id },
+      { id: 'b', source: unused.id, target: blend.id, targetHandle: 'b' },
+      { id: 'out', source: blend.id, target: output.id },
+    ];
+    expect(() => preflightWorldExport(request)).not.toThrow();
+    graph.edges = graph.edges.filter((edge) => edge.id !== 'b');
+    expect(() => preflightWorldExport(request)).not.toThrow();
+    graph.edges = graph.edges.filter((edge) => edge.id !== 'a');
+    expect(() => preflightWorldExport(request)).toThrow(
+      `Connect a height input to “${blend.label}”.`,
+    );
+    blend.bypassed = false;
+    graph.edges.push(
+      { id: 'a', source: source.id, target: blend.id },
+      { id: 'b', source: source.id, target: blend.id, targetHandle: 'b' },
+    );
+    expect(() => preflightWorldExport(request)).not.toThrow();
+  });
+
+  it('rejects an independently unfinished selected mask before streaming or progress', async () => {
+    const request = options();
+    request.samplesX = request.samplesZ = 256;
+    const mask = createNode('maskOutput', { x: 300, y: 200 }, 'unfinished-mask');
+    mask.label = 'Unfinished mask';
+    mask.bypassed = true;
+    request.project.graph.nodes.push(mask);
+    expect(() => preflightWorldExport(request)).not.toThrow();
+    request.masks = [{ nodeId: mask.id, name: 'Coverage' }];
+    const reason = 'Coverage: Connect a height input to “Unfinished mask”.';
+    const plan = planWorldExport(request);
+    expect(plan.memory.error).toBe(reason);
+    expect(plan.file.error).toBe(reason);
+    const chunks: Uint8Array[] = [];
+    const progress: number[] = [];
+    await expect(
+      streamWorldExport(
+        { ...request, sink: 'file' },
+        (bytes) => {
+          chunks.push(bytes);
+        },
+        (fraction) => {
+          progress.push(fraction);
+        },
+      ),
+    ).rejects.toThrow(reason);
+    expect(chunks).toHaveLength(0);
+    expect(progress).toHaveLength(0);
+    request.project.graph.edges.push({
+      id: 'mask-input',
+      source: request.project.graph.nodes[0].id,
+      target: mask.id,
+    });
+    expect(() => preflightWorldExport(request)).not.toThrow();
   });
 
   it('explains reference-stage spacing independently of dense output sampling', () => {

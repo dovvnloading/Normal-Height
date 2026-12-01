@@ -1,13 +1,43 @@
 import type { TerrainProject } from '../../model/types';
 import { validateWorldDefinition } from '../../model/world';
 import type { WorldDefinition } from '../../model/world';
-import { compileGraph } from '../plan/graph';
+import { compileGraph, type GraphPlan } from '../plan/graph';
+import { primaryInputHandle } from '../../model/graph';
+import { NODE_DEFINITIONS } from '../../model/registry';
 import type { WorldCapability, WorldStageReport } from './types';
 import { GENESIS_ALGORITHM_VERSION } from '../../model/genesis';
 import { genesisGridSize } from '../genesis';
 import { isWorldGlobalNode } from './classification';
 import { estimateWorldPreparation, WORLD_PREPARATION_BUDGET_MESSAGE } from './memory';
 export { isWorldGlobalNode } from './classification';
+
+/** Execution readiness is separate from structural authoring validity.
+ * Only compiled dependencies are considered; bypassed secondary inputs and
+ * disconnected experiments must not prevent evaluation of the selected target.
+ */
+export function worldGraphReadinessErrors(plan: GraphPlan): string[] {
+  const errors: string[] = [];
+  for (const stage of plan.stages) {
+    const node = plan.byId.get(stage.nodeId)!;
+    const label = node.label || node.id;
+    const hasInput = (port: string) => stage.inputs.some((input) => input.port === port);
+    if (node.kind === 'heightImport' && !node.raster) {
+      errors.push(`Choose a heightmap file in the inspector for “${label}”.`);
+    } else if (
+      node.kind === 'blend' &&
+      !node.bypassed &&
+      (!hasInput('a') || !hasInput('b'))
+    ) {
+      errors.push(`Connect both A and B inputs to “${label}”.`);
+    } else if (
+      NODE_DEFINITIONS[node.kind].inputs.length &&
+      !hasInput(primaryInputHandle(node))
+    ) {
+      errors.push(`Connect a height input to “${label}”.`);
+    }
+  }
+  return errors;
+}
 
 /** Classify every reachable stage before starting allocations or global solves. */
 export function describeWorldGraph(
@@ -137,11 +167,7 @@ export function describeWorldGraph(
   if (d.boundary === 'periodic' && stages.some((stage) => stage.kind === 'heightImport'))
     reason =
       'Imported rasters require an open or closed World domain. Their authored opposite borders are not assumed to be periodic.';
-  const missingImport = plan.stages
-    .map((stage) => plan.byId.get(stage.nodeId)!)
-    .find((node) => node.kind === 'heightImport' && !node.raster);
-  if (missingImport)
-    reason = `Choose a heightmap file in the inspector for “${missingImport.label}”.`;
+  reason = worldGraphReadinessErrors(plan)[0] ?? reason;
   if (!reason && !estimateWorldPreparation(project, world, previewNodeId).supported)
     reason = WORLD_PREPARATION_BUDGET_MESSAGE;
   if (requiresGlobal)
