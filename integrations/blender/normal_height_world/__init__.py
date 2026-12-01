@@ -187,8 +187,11 @@ def import_world(filepath, *, context=None, max_vertices=MAX_VERTICES,
         raise WorldImportError("This bridge requires Blender 4.3 or newer; 4.3.2 is the qualified baseline.")
     archive = WorldArchive.read(filepath, max_vertices=max_vertices, max_expanded_bytes=max_expanded_bytes)
     dimensions = archive.manifest["dimensions"]
-    dx, dz = dimensions["sampleSpacingMeters"]
-    ox, oz = dimensions["originMeters"]
+    # JSON numbers without a fractional part decode as Python ints; Blender
+    # ID properties cannot hold trillion-metre values as integer scalars.
+    # Preserve physical coordinates and offsets in binary64 properties.
+    dx, dz = map(float, dimensions["sampleSpacingMeters"])
+    ox, oz = map(float, dimensions["originMeters"])
     elevation_anchor = float(np.min(archive.heights))
     meters_per_unit = float(context.scene.unit_settings.scale_length)
     if not math.isfinite(meters_per_unit) or not 1e-9 <= meters_per_unit <= 1e9:
