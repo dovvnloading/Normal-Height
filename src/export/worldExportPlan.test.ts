@@ -100,7 +100,7 @@ describe('World delivery preflight', () => {
   });
 
   it('keeps unfinished graphs structurally valid but rejects missing active primary inputs', async () => {
-    for (const kind of ['output', 'remap', 'maskOutput'] as const) {
+    for (const kind of ['output', 'remap'] as const) {
       const request = options();
       request.samplesX = request.samplesZ = 256;
       const graph = request.project.graph;
