@@ -485,24 +485,27 @@ export default function App() {
               ? { ...n, position: { ...n.position, x: n.position.x + 240 } }
               : n,
           );
-          apply({
-            ...p,
-            graph: {
-              nodes: [...affected, node],
-              edges: [
-                ...p.graph.edges.filter((e) => e.id !== inputEdge.id),
-                { ...inputEdge, id: crypto.randomUUID(), target: node.id, targetHandle: 'in' },
-                {
-                  id: crypto.randomUUID(),
-                  source: node.id,
-                  target: target.id,
-                  sourceHandle: 'height',
-                  targetHandle: 'in',
-                },
-              ],
-            },
-          });
-        } else apply({ ...p, graph: { ...p.graph, nodes: [...p.graph.nodes, node] } });
+          if (
+            !apply({
+              ...p,
+              graph: {
+                nodes: [...affected, node],
+                edges: [
+                  ...p.graph.edges.filter((e) => e.id !== inputEdge.id),
+                  { ...inputEdge, id: crypto.randomUUID(), target: node.id, targetHandle: 'in' },
+                  {
+                    id: crypto.randomUUID(),
+                    source: node.id,
+                    target: target.id,
+                    sourceHandle: 'height',
+                    targetHandle: 'in',
+                  },
+                ],
+              },
+            })
+          )
+            return;
+        } else if (!apply({ ...p, graph: { ...p.graph, nodes: [...p.graph.nodes, node] } })) return;
         if (kind === 'spline') {
           setEditingSplineId(node.id);
           setViewMode('2d');
@@ -518,7 +521,7 @@ export default function App() {
           );
         }
       } else {
-        apply({ ...p, graph: { ...p.graph, nodes: [...p.graph.nodes, node] } });
+        if (!apply({ ...p, graph: { ...p.graph, nodes: [...p.graph.nodes, node] } })) return;
         notify(`${node.label} added. Connect its ports in the graph.`);
       }
       setSelectedId(node.id);
@@ -572,33 +575,36 @@ export default function App() {
       notify((error as Error).message);
       return;
     }
-    apply({ ...p, graph: { ...p.graph, nodes } });
+    if (!apply({ ...p, graph: { ...p.graph, nodes } })) return;
     setSelectedId(copy.id);
   }, [selectedId, apply, notify]);
   const remove = useCallback(() => {
     if (!selectedId) return;
     const p = projectRef.current;
     const removed = p.graph.nodes.find((n) => n.id === selectedId);
-    apply({
-      ...p,
-      graph: {
-        nodes: p.graph.nodes
-          .filter((n) => n.id !== selectedId)
-          .map((n) =>
-            n.parentId === selectedId
-              ? {
-                  ...n,
-                  parentId: undefined,
-                  position: {
-                    x: n.position.x + (removed?.position.x ?? 0),
-                    y: n.position.y + (removed?.position.y ?? 0),
-                  },
-                }
-              : n,
-          ),
-        edges: p.graph.edges.filter((e) => e.source !== selectedId && e.target !== selectedId),
-      },
-    });
+    if (
+      !apply({
+        ...p,
+        graph: {
+          nodes: p.graph.nodes
+            .filter((n) => n.id !== selectedId)
+            .map((n) =>
+              n.parentId === selectedId
+                ? {
+                    ...n,
+                    parentId: undefined,
+                    position: {
+                      x: n.position.x + (removed?.position.x ?? 0),
+                      y: n.position.y + (removed?.position.y ?? 0),
+                    },
+                  }
+                : n,
+            ),
+          edges: p.graph.edges.filter((e) => e.source !== selectedId && e.target !== selectedId),
+        },
+      })
+    )
+      return;
     setSelectedId(null);
     setEditingSplineId(null);
   }, [selectedId, apply]);

@@ -1,5 +1,6 @@
 import { MAX_PROJECT_FILE_BYTES } from './heightRaster';
 import type { TerrainProject } from './types';
+import { validateGraphPositions } from './graphPosition';
 import { resolveSurface } from '../materials/pbr';
 
 const encoder = new TextEncoder();
@@ -52,6 +53,8 @@ export function assertProjectStorageBudget(project: TerrainProject) {
 /** All downloadable .nhterrain.json files use compact JSON and the same limit
  * as the importer. Check the actual encoded size again at the file boundary. */
 export function serializeProjectFile(project: TerrainProject): string {
+  const positionError = validateGraphPositions(project.graph.nodes);
+  if (positionError) throw new Error(positionError);
   if (projectFileBytes(project) > MAX_PROJECT_FILE_BYTES) throw new Error(PROJECT_STORAGE_ERROR);
   const json = JSON.stringify(project);
   if (encoder.encode(json).byteLength > MAX_PROJECT_FILE_BYTES) throw new Error(PROJECT_STORAGE_ERROR);

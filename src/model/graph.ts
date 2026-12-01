@@ -1,6 +1,7 @@
 import type { TerrainEdge, TerrainGraph, TerrainNode } from './types';
 import { NODE_DEFINITIONS } from './registry';
 import { validSplinePoint, MAX_SPLINE_POINTS } from './splines';
+import { GRAPH_POSITION_ERROR, validGraphPosition } from './graphPosition';
 
 /** One authoring/import/execution contract. Increasing these limits requires
  * qualification of project storage, editor operations and evaluation together. */
@@ -61,6 +62,7 @@ export function validateGraph(graph: TerrainGraph): string | null {
       return 'Each node must have a unique, nonempty identifier.';
     if (!Object.hasOwn(NODE_DEFINITIONS, node.kind))
       return `Unknown node type: ${String(node.kind)}.`;
+    if (!validGraphPosition(node.position)) return GRAPH_POSITION_ERROR;
     if (!node.params || typeof node.params !== 'object' || Array.isArray(node.params))
       return `“${node.label || node.id}” has invalid parameters.`;
     if (

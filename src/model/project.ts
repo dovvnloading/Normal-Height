@@ -13,6 +13,7 @@ import {
   validateGraph,
 } from './graph';
 import { MAX_SPLINE_POINTS, validSplinePoint } from './splines';
+import { GRAPH_POSITION_ERROR, validGraphPosition } from './graphPosition';
 import { resolveSurface, SPLAT_LAYERS, SURFACE_LIMITS } from '../materials/pbr';
 import { NODE_DEFINITIONS, createNode } from './registry';
 import { resolveStudioSettings, STUDIO_PARAMS, validateStudioParams } from './noiseStudio';
@@ -55,9 +56,8 @@ export function parseProject(raw: unknown): TerrainProject {
     if (!Object.hasOwn(NODE_DEFINITIONS, kind) || !validGraphIdentifier(n.id) || ids.has(n.id))
       throw new Error('The project contains an unknown node or duplicate identifier.');
     ids.add(n.id);
-    const pos = n.position as { x: number; y: number } | undefined;
-    if (!pos || !finite(pos.x, -1e6, 1e6) || !finite(pos.y, -1e6, 1e6))
-      throw new Error('A node has an invalid position.');
+    const pos = n.position;
+    if (!validGraphPosition(pos)) throw new Error(GRAPH_POSITION_ERROR);
     const clean = createNode(kind, pos, n.id);
     clean.label = typeof n.label === 'string' ? n.label.slice(0, 100) : clean.label;
     const params =
